@@ -1,0 +1,7 @@
+{
+  "name": "deepfish-desktop",
+  "version": "1.0.6",
+  "private": true,
+  "description": "DeepFish 桌宠的 Electron 桌面层（由 DSH 插件托管启动，不单独安装）",
+  "main": "main.js"
+}

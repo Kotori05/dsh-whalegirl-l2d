@@ -1,0 +1,8 @@
+{
+  "name": "DeepFish Desktop Pet",
+  "description": "A Live2D pet for the desktop or the DSH web page",
+  "meta": {
+    "title": "DeepFish Desktop Pet",
+    "description": "A floating Live2D pet for the desktop or the DSH web page, with agent-event reactions."
+  }
+}

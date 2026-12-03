@@ -1,0 +1,6 @@
+# Wait for the Web Host before mounting. This makes the bundled browser module
+# and authenticated display routes available on the first Web profile startup.
+- insert:
+    - id: deepfish-desktop-pet
+      name: ./index.js
+      inject: [tools, webServer, connection, clientModules]

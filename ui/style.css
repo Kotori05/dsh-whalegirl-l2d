@@ -1,0 +1,430 @@
+/* Shared layout for the desktop, standalone browser, and DSH iframe. */
+
+:root {
+  color-scheme: only light;
+  --bubble-bg: rgba(255, 255, 255, 0.95);
+  --bubble-fg: #24303c;
+  --bubble-border: rgba(120, 170, 220, 0.58);
+  --notice-bg: rgba(18, 26, 36, 0.92);
+  --notice-fg: #d9e8f7;
+  --panel-bg: rgba(18, 26, 40, 0.96);
+  --panel-fg: #dce9ff;
+  --panel-accent: #9fc4ff;
+}
+
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+html,
+body {
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: default;
+  font-family: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
+}
+
+body {
+  position: relative;
+  transition: opacity 220ms ease;
+  opacity: 1;
+}
+
+/* 收起待命：窗口仍存在，避免 Chromium 页面节流。 */
+body.standby {
+  opacity: 0;
+}
+
+body.booting #notice {
+  opacity: 0;
+}
+
+#stage {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  background: transparent;
+}
+
+body.desktop-layout #stage {
+  top: var(--desktop-top);
+  right: var(--desktop-right);
+  width: calc(100vw - var(--desktop-right));
+  height: calc(100vh - var(--desktop-top));
+}
+
+/* 桌面气泡用独立留白，其他页面按当前帧 Alpha 占用率选择位置。 */
+.bubble {
+  position: absolute;
+  z-index: 10;
+  width: max-content;
+  max-width: min(92vw, 460px);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 24px;
+  align-items: start;
+  gap: 4px;
+  padding: 9px 5px 9px 13px;
+  border-radius: 13px;
+  background: var(--bubble-bg);
+  color: var(--bubble-fg);
+  border: 1px solid var(--bubble-border);
+  box-shadow: 0 6px 22px rgba(30, 60, 90, 0.22);
+  font-size: 15px;
+  line-height: 1.45;
+  transform-origin: 50% 100%;
+  transition: opacity 160ms ease, transform 160ms ease;
+  pointer-events: none;
+}
+
+.bubble::after {
+  content: "";
+  position: absolute;
+  left: var(--bubble-tail-x, 50%);
+  bottom: -8px;
+  width: 14px;
+  height: 14px;
+  background: var(--bubble-bg);
+  border-right: 1px solid var(--bubble-border);
+  border-bottom: 1px solid var(--bubble-border);
+  transform: translateX(-50%) rotate(45deg);
+  border-bottom-right-radius: 3px;
+}
+
+.bubble[data-tail="right"]::after {
+  left: auto;
+  right: -8px;
+  bottom: 50%;
+  transform: translateY(50%) rotate(-45deg);
+}
+
+.bubble[data-tail="left"]::after {
+  left: -8px;
+  bottom: 50%;
+  transform: translateY(50%) rotate(135deg);
+}
+
+.bubble[data-tail="top"]::after {
+  top: -8px;
+  bottom: auto;
+  transform: translateX(-50%) rotate(225deg);
+}
+
+.bubble:not(.hidden) {
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.bubble.hidden {
+  opacity: 0;
+  transform: translateY(6px) scale(0.96);
+}
+
+#bubble-close {
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: 18px/1 system-ui, sans-serif;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+#bubble-close:hover,
+#bubble-close:focus-visible {
+  background: rgba(120, 170, 220, 0.24);
+}
+
+body.dsh-below .bubble {
+  pointer-events: none;
+}
+
+body.dsh-below #bubble-close {
+  visibility: hidden;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+/* 诊断卡片。 */
+.notice {
+  position: absolute;
+  z-index: 20;
+  left: 50%;
+  top: 50%;
+  width: min(88%, 340px);
+  transform: translate(-50%, -50%);
+  padding: 16px 18px;
+  border-radius: 16px;
+  background: var(--notice-bg);
+  color: var(--notice-fg);
+  font-size: 13px;
+  line-height: 1.6;
+  box-shadow: 0 10px 32px rgba(0, 0, 0, 0.35);
+  pointer-events: none;
+}
+
+.notice.hidden {
+  display: none;
+}
+
+.notice-title {
+  font-size: 15px;
+  font-weight: 600;
+  margin-bottom: 6px;
+  letter-spacing: 0.3px;
+}
+
+.notice-hint {
+  margin-top: 8px;
+  color: #9fb6cc;
+  font-size: 12px;
+  white-space: pre-wrap;
+}
+
+/* 普通浏览器独立查看模式。DSH 页面内嵌模式保持透明背景，由宿主决定底色。 */
+body.browser-mode {
+  background: radial-gradient(ellipse 70% 60% at 50% 62%, #e8f3ff 0%, #f4faff 55%, #ffffff 100%);
+}
+
+body.dsh-page-mode {
+  background: transparent;
+  width: 100%;
+  height: 100%;
+}
+
+body.dsh-page-mode #stage,
+body.desktop-layout #stage,
+#grip {
+  touch-action: none;
+}
+
+body.dsh-embedded #stage {
+  --embedded-ratio: 0.75;
+  --embedded-height: max(64px, calc(100vh - clamp(80px, 32vh, 148px)));
+  inset: auto auto 0 50%;
+  width: min(100vw, calc(var(--embedded-height) * var(--embedded-ratio)));
+  height: min(var(--embedded-height), calc(100vw / var(--embedded-ratio)));
+  transform: translateX(-50%);
+}
+
+body.dsh-embedded #bubble-text {
+  max-height: max(40px, calc(clamp(80px, 32vh, 148px) - 40px));
+}
+
+body.dsh-fixed-viewport #stage {
+  inset: var(--embedded-headroom, 96px) 0 0;
+  width: 100vw;
+  height: calc(100vh - var(--embedded-headroom, 96px));
+  transform: none;
+}
+
+body.dsh-fixed-viewport #bubble-text {
+  max-height: max(12px, calc(var(--embedded-headroom, 96px) - 36px));
+}
+
+/* 右下角缩放柄：只有桌面 Electron surface 显示。 */
+#grip {
+  position: fixed;
+  z-index: 40;
+  right: 5px;
+  bottom: 5px;
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+  cursor: nwse-resize;
+  background:
+    linear-gradient(135deg, transparent 46%, rgba(120, 170, 255, 0.9) 46%, rgba(120, 170, 255, 0.9) 54%, transparent 54%),
+    linear-gradient(135deg, transparent 66%, rgba(120, 170, 255, 0.58) 66%, rgba(120, 170, 255, 0.58) 74%, transparent 74%);
+  pointer-events: auto;
+}
+
+body.grip-hover #grip,
+body.grip-drag #grip {
+  opacity: 0.9;
+}
+
+body.standby #grip,
+body.browser-mode #grip,
+body.dsh-page-mode #grip {
+  display: none;
+}
+
+body.desktop-layout #grip {
+  right: 9px;
+  bottom: 8px;
+}
+
+/* 设置面板：宽高跟随实际视口，内容过长时在面板内部滚动。 */
+#panel {
+  position: fixed;
+  z-index: 50;
+  width: min(232px, calc(100vw - 8px));
+  max-width: calc(100vw - 8px);
+  max-height: calc(100vh - 8px);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(150, 180, 220, 0.55) transparent;
+  padding: 10px 12px;
+  border: 1px solid rgba(130, 165, 215, 0.28);
+  border-radius: 10px;
+  background: var(--panel-bg);
+  color: var(--panel-fg);
+  font: 12px/1.55 "Segoe UI", "Microsoft YaHei", sans-serif;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.38);
+  pointer-events: auto;
+}
+
+#panel.hidden,
+body:not(.browser-mode) #panel {
+  display: none;
+}
+
+.panel-title {
+  font-weight: 600;
+  margin: 6px 0 5px;
+  color: var(--panel-accent);
+}
+
+.panel-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin: 4px 0;
+}
+
+.panel-row span:first-child {
+  min-width: 34px;
+  opacity: 0.82;
+}
+
+#panel button {
+  min-height: 26px;
+  border: 1px solid rgba(120, 170, 255, 0.35);
+  border-radius: 5px;
+  background: rgba(70, 110, 170, 0.25);
+  color: var(--panel-fg);
+  padding: 2px 8px;
+  cursor: pointer;
+}
+
+#panel button:hover {
+  background: rgba(90, 140, 210, 0.45);
+}
+
+#panel button.active,
+#panel button[aria-pressed="true"] {
+  border-color: rgba(140, 190, 255, 0.9);
+  background: rgba(80, 135, 210, 0.58);
+}
+
+#panel button:focus-visible,
+#panel input:focus-visible {
+  outline: 2px solid #9fc4ff;
+  outline-offset: 2px;
+}
+
+.panel-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 3px 8px;
+}
+
+.panel-grid label {
+  display: flex;
+  align-items: center;
+  min-height: 26px;
+  gap: 6px;
+  cursor: pointer;
+  white-space: normal;
+}
+
+.panel-grid input[type="checkbox"] {
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  accent-color: #78aaff;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+/* 小窗口下把选项改为单列，确保每个勾选项都可触达。 */
+@media (max-width: 220px) {
+  #panel {
+    padding: 7px 8px;
+    font-size: 11px;
+  }
+
+  .panel-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .panel-row {
+    gap: 3px;
+  }
+
+  #panel button {
+    padding-inline: 6px;
+  }
+}
+
+/* 文字可选择和滚动，外层保留可见的气泡箭头。 */
+#bubble-text {
+  min-width: 0;
+  max-height: calc(100vh - 36px);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+#bubble-unrevealed {
+  visibility: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+body.desktop-layout #bubble-text {
+  max-height: calc(var(--desktop-top) - 40px);
+}
+
+#debug {
+  position: fixed;
+  z-index: 60;
+  left: 4px;
+  bottom: 4px;
+  max-width: 96%;
+  padding: 4px 6px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.75);
+  color: #9fe8b0;
+  font: 11px/1.4 Consolas, monospace;
+  pointer-events: none;
+  white-space: pre-wrap;
+}
+
+#debug.hidden {
+  display: none;
+}
