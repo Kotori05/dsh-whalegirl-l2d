@@ -30,4 +30,4 @@ dsh plugin --profile web add dsh-deepfish-desktop-pet
 
 ## 许可与署名
 
-这是基于 [Rockau 的 DeepFish-desktop-pet](https://github.com/Rockau/DeepFish-desktop-pet) 的 DSH 适配项目。插件代码沿用 [PolyForm Noncommercial 1.0.0](LICENSE)。上游在 [NOTICE](NOTICE) 中标明角色设定采用 CC BY-NC-SA 4.0，配布模型另有作者的使用须知。本包提供模型作者的获取入口，保留原作者署名。这是非官方同人项目，与深度求索（DeepSeek）无隶属关系。
+这是基于 [Rockau 的 DeepFish-desktop-pet](https://github.com/Rockau/DeepFish-desktop-pet) 的 DSH 适配项目，完全插件化方便一键安装使用。插件代码沿用 [PolyForm Noncommercial 1.0.0](LICENSE)。上游在 [NOTICE](NOTICE) 中标明角色设定采用 CC BY-NC-SA 4.0，配布模型另有作者的使用须知。本包提供模型作者的获取入口，保留原作者署名。这是非官方同人项目，与深度求索（DeepSeek）无隶属关系。
