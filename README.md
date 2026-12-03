@@ -4,7 +4,7 @@ DeepFish 是一个大肥鱼桌宠，可以悬浮在桌面，也可以嵌入 Deep
 
 ## 安装
 
-npm 发布完成后，在 DSH 插件管理器的 npm 安装入口输入 `dsh-whalegirl-l2d`，或在终端运行：
+在 DSH 插件管理器的 npm 安装入口输入 `dsh-whalegirl-l2d`，或在终端运行：
 
 ```sh
 dsh plugin --profile web add dsh-whalegirl-l2d
