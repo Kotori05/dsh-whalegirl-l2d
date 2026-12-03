@@ -1,5 +1,5 @@
 window.__ModuleLoader__.load({
-  id: 'dsh-deepfish-desktop-pet',
+  id: 'dsh-whalegirl-l2d',
   factory(require) {
     const React = require('react')
     const { createPortal } = require('react-dom')

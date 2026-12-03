@@ -106,7 +106,7 @@ export function apply(ctx, rawConfig) {
     desktopReady: supervisor.state.phase === 'running' && supervisor.state.electron.ready && supervisor.state.electron.running,
     windowVisible: server.lastState?.visible === true && Date.now() - server.lastState.at < 10000,
     available: webAvailable(),
-    webClientRegistered: clientModules?.clientPath('dsh-deepfish-desktop-pet') !== undefined,
+    webClientRegistered: clientModules?.clientPath('dsh-whalegirl-l2d') !== undefined,
     visible,
     switching: requestedMode !== null,
   })

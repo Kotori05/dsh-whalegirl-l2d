@@ -4,10 +4,10 @@ DeepFish 是一个大肥鱼桌宠，可以悬浮在桌面，也可以嵌入 Deep
 
 ## 安装
 
-在 DSH 插件管理器的 npm 安装入口输入 `dsh-deepfish-desktop-pet`，或在终端运行：
+npm 发布完成后，在 DSH 插件管理器的 npm 安装入口输入 `dsh-whalegirl-l2d`，或在终端运行：
 
 ```sh
-dsh plugin --profile web add dsh-deepfish-desktop-pet
+dsh plugin --profile web add dsh-whalegirl-l2d
 ```
 
 该包面向提供 Web 界面的 DSH Profile，已在 DSH `0.2.1-rc.4` 验证。Windows 10/11 x64 支持独立悬浮窗口。启动 DSH 后，叫 DeepFish 出来，或使用 `show`。在桌宠上短按右键可打开菜单，选择「网页内嵌」，或直接调用 `deepfish_presentation` 切换显示位置。
