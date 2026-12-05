@@ -42,8 +42,16 @@ test('DSH presentation uses authenticated same-origin routes and keeps one brows
   let dispose
   try {
     const runtimeDir = join(directory, 'live2d-runtime')
-    dispose = apply(ctx, { runtimeDir, autoStart: true, autoMigrate: false, autoInstallElectron: false, displayMode: 'browser', runtimeMode: 'web', startHidden: false })
-    const { supervisor, server, frameHub, runtime } = globalThis.__deepfish
+    const extra = join(runtimeDir, 'model', 'other')
+    mkdirSync(extra, { recursive: true })
+    const fixture = JSON.stringify({ Version: 3, FileReferences: { Moc: 'model.moc3', Textures: ['texture.png'] } })
+    writeFileSync(join(extra, 'broken.model3.json'), 'null')
+    writeFileSync(join(extra, 'other.model3.json'), fixture)
+    writeFileSync(join(extra, 'model.moc3'), 'test fixture')
+    writeFileSync(join(extra, 'texture.png'), 'test fixture')
+    const config = { runtimeDir, autoStart: true, autoMigrate: false, autoInstallElectron: false, displayMode: 'browser', startHidden: false }
+    dispose = apply(ctx, config)
+    const { supervisor, server, runtime } = globalThis.__deepfish
     await until(() => supervisor.state.phase === 'running')
     assert.equal(supervisor.state.display, 'browser')
     const request = (path, options = {}) => fetch(`${origin}/deepfish/view/${path}`, { ...options, headers: { cookie: 'session=test-session', ...options.headers } })
@@ -57,13 +65,15 @@ test('DSH presentation uses authenticated same-origin routes and keeps one brows
     const b = 'fedcba9876543210'
     const initialState = await state(a, true)
     assert.equal(initialState.owner, true)
+    assert.equal(initialState.visible, true, 'a fresh profile honors startHidden=false')
     assert.equal(initialState.mode, 'desktop', 'setup guide is available before switching to embedded mode')
-    const { renderer, model } = initialState.live2dSetup
-    assert.equal(renderer.path, join(runtimeDir, 'renderer', 'build', 'Release'))
-    assert.equal(model.path, join(runtimeDir, 'model'))
-    assert.match(renderer.source, /^https:\/\/github\.com\//)
-    assert.equal(renderer.sdk, 'https://www.live2d.com/sdk/download/native/')
-    assert.match(model.source, /^https:\/\/www\.bilibili\.com\//)
+    const setup = initialState.live2dSetup
+    assert.deepEqual(Object.keys(setup).sort(), ['importEnabled', 'model', 'modelDir', 'modelSource', 'runtimeAvailable'])
+    assert.equal(setup.model, 'other')
+    assert.equal(setup.importEnabled, true)
+    assert.equal(typeof setup.runtimeAvailable, 'boolean')
+    assert.equal(setup.modelDir, join(runtimeDir, 'model'))
+    assert.match(setup.modelSource, /^https:\/\/www\.bilibili\.com\//)
     const inactiveTab = await state(b, true)
     assert.equal(inactiveTab.owner, false)
     assert.equal(inactiveTab.live2dSetup, null)
@@ -76,11 +86,6 @@ test('DSH presentation uses authenticated same-origin routes and keeps one brows
     assert.equal((await state(a, true)).layer, 'top')
     assert.equal((await state(a, false)).owner, false)
     assert.equal((await state(b, true)).owner, true)
-    const viewport = { width: 210, height: 300, scaleFactor: 1.75 }
-    assert.equal((await post('viewport', { client: a, ...viewport })).status, 409)
-    assert.equal((await post('viewport', { client: b, ...viewport, width: 8192 })).status, 409)
-    assert.equal((await post('viewport', { client: b, ...viewport })).status, 200)
-    assert.deepEqual(supervisor.windowPixels, { width: 368, height: 525 })
     const menu = await request('context-menu.js')
     assert.equal(menu.status, 200)
     assert.match(await menu.text(), /export function createPetMenu/)
@@ -101,12 +106,64 @@ test('DSH presentation uses authenticated same-origin routes and keeps one brows
     const events = await request('pet/ui-events?since=0').then((r) => r.json())
     assert.ok(events.events.some((event) => event.type === 'bubble' && event.text === '网页内嵌测试'))
 
-    frameHub.publish({ width: 2, height: 2, pixels: Buffer.alloc(16, 32) })
-    const reader = (await request('frames')).body.getReader()
-    const { value } = await reader.read()
-    assert.equal(Buffer.from(value).subarray(0, 4).toString(), 'L2DF')
-    await reader.cancel()
-    await until(() => frameHub.stats().subscribers === 0)
+    const autodiscovered = await request('pet/model/info').then((r) => r.json())
+    assert.equal(autodiscovered.available, true)
+    assert.equal(autodiscovered.name, 'other')
+    assert.equal(autodiscovered.runtimeAvailable, setup.runtimeAvailable)
+    assert.equal(Object.hasOwn(autodiscovered, 'coreAvailable'), false)
+    assert.equal(Object.hasOwn(autodiscovered, 'frameworkAvailable'), false)
+    assert.equal((await fetch(`${origin}/deepfish/view/pet/model/info`)).status, 401)
+    assert.equal((await fetch(`${origin}/deepfish/view/pet/model/texture.png`)).status, 401)
+    assert.equal((await fetch(`${server.baseUrl}/pet/model/texture.png?revision=${autodiscovered.revision}`)).status, 401)
+    assert.equal((await request('pet/model/unsafe.js')).status, 404)
+    const uploadHeaders = { 'content-type': 'application/x-deepfish-model-folder' }
+    const upload = (headers, body) => request('model/import', { method: 'POST', headers, body })
+    const folder = (entries) => {
+      const manifest = Buffer.from(JSON.stringify(entries.map(([path, value]) => ({ path, size: Buffer.byteLength(value) }))))
+      const size = Buffer.alloc(4)
+      size.writeUInt32BE(manifest.length)
+      return Buffer.concat([size, manifest, ...entries.map(([, value]) => Buffer.from(value))])
+    }
+    const model = folder([
+      ['测试/可用.model3.json', JSON.stringify({ Version: 3, FileReferences: { Moc: '可用.moc3', Textures: ['texture.png'] } })],
+      ['测试/可用.moc3', 'test fixture'], ['测试/texture.png', 'test fixture'],
+    ])
+    assert.equal((await upload({ ...uploadHeaders, 'sec-fetch-site': 'cross-site' }, model)).status, 403)
+    assert.equal((await fetch(`${origin}/deepfish/view/model/import`, { method: 'POST', headers: uploadHeaders, body: model })).status, 401)
+    assert.equal((await upload({ 'content-type': 'application/zip' }, Buffer.alloc(4))).status, 400)
+    assert.equal((await upload(uploadHeaders, Buffer.alloc(4))).status, 400)
+    const imported = await upload(uploadHeaders, model)
+    assert.equal(imported.status, 200, await imported.clone().text())
+    assert.deepEqual(await imported.json(), { ok: true, name: '可用' })
+    const info = await request('pet/model/info').then((r) => r.json())
+    assert.equal(info.manifest, '可用.model3.json')
+    assert.ok(info.revision > 1)
+    const manifestResponse = await request(`pet/model/${encodeURIComponent(info.manifest)}?revision=${info.revision}`)
+    assert.equal(manifestResponse.status, 200)
+    assert.equal((await manifestResponse.json()).FileReferences.Moc, '可用.moc3')
+    assert.equal((await request(`pet/model/texture.png?revision=${info.revision}`)).headers.get('content-type'), 'image/png')
+    assert.equal((await request('pet/model/texture.png?revision=invalid')).status, 404)
+    assert.equal((await state(b, true)).live2dSetup.model, '可用')
+    const changedEvents = await request('pet/ui-events?since=0').then((r) => r.json())
+    assert.ok(changedEvents.events.some((event) => event.type === 'live2d-model-changed'))
+
+    config.allowCustomModels = false
+    config.modelPath = join(extra, 'other.model3.json')
+    assert.equal((await state(b, true)).live2dSetup.importEnabled, false)
+    assert.equal((await request('pet/model/info').then((r) => r.json())).available, false)
+    assert.equal((await upload(uploadHeaders, model)).status, 403)
+    assert.equal((await upload({ 'content-type': 'application/zip' }, Buffer.alloc(4))).status, 403)
+
+    const standard = join(setup.modelDir, 'DeepSeek')
+    mkdirSync(standard, { recursive: true })
+    writeFileSync(join(standard, '大肥鱼.model3.json'), fixture)
+    writeFileSync(join(standard, 'model.moc3'), 'test fixture')
+    writeFileSync(join(standard, 'texture.png'), 'test fixture')
+    config.modelPath = ''
+    const backToDefault = await request('pet/model/info').then((r) => r.json())
+    assert.equal(backToDefault.name, '大肥鱼')
+    assert.ok(backToDefault.revision > info.revision)
+    assert.equal((await request(`pet/model/texture.png?revision=${info.revision}`)).status, 404)
 
     assert.equal((await fetch(`${origin}/deepfish/view/quit`, { method: 'POST' })).status, 401)
     assert.equal((await post('quit', { client: b }, { 'sec-fetch-site': 'cross-site' })).status, 403)
@@ -124,14 +181,23 @@ test('DSH presentation uses authenticated same-origin routes and keeps one brows
       assert.equal(resumed.layer, layer)
     }
 
-    // The guide updates from disk without restarting the running fallback character.
-    mkdirSync(renderer.path, { recursive: true })
-    writeFileSync(join(renderer.path, 'l2d-render.exe'), 'test fixture')
-    await until(async () => (await state(b, true)).live2dSetup?.renderer === null)
-    assert.deepEqual((await state(b, true)).live2dSetup, { renderer: null, model })
-    mkdirSync(model.path, { recursive: true })
-    writeFileSync(join(model.path, '大肥鱼.model3.json'), '{}')
-    await until(async () => (await state(b, true)).live2dSetup === null)
+    const legacySdk = join(directory, 'deepfish', 'data', 'web-sdk')
+    mkdirSync(legacySdk, { recursive: true })
+    writeFileSync(join(legacySdk, 'live2dcubismcore.min.js'), '/* test fixture */')
+    assert.equal((await state(b, true)).live2dSetup.runtimeAvailable, setup.runtimeAvailable)
+    assert.equal((await request('pet/vendor/live2dcubismcore.min.js')).status, 404)
+    assert.equal((await fetch(`${server.baseUrl}/pet/vendor/live2dcubismcore.min.js`, {
+      headers: { authorization: `Bearer ${server.token}` },
+    })).status, 404)
+    assert.equal((await request('cubism-framework.js')).status, 404)
+    assert.equal(setup.runtimeAvailable, true)
+    assert.equal((await fetch(`${origin}/deepfish/view/mochi-runtime.js`)).status, 401)
+    for (const moduleName of ['mochi-runtime.js', 'mochi-character.js']) {
+      const bundle = await request(moduleName)
+      assert.equal(bundle.status, 200)
+      assert.match(bundle.headers.get('content-type'), /text\/javascript/)
+      await bundle.arrayBuffer()
+    }
     assert.equal((await state(b, true)).frames, false)
   } finally {
     dispose?.()

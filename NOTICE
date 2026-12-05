@@ -2,6 +2,8 @@
 
 本 DSH 插件改编自 [Rockau / DeepFish-desktop-pet](https://github.com/Rockau/DeepFish-desktop-pet)。本分发包包含插件代码及内置矢量角色。下方保留上游项目的 NOTICE，其中的 NAudio、音频采集器、Live2D 模型、Cubism SDK 和原生二进制未随本包分发。
 
+本包的浏览器渲染组件采用 [Mochi2D](https://github.com/waifucave/Mochi2D) 0.24.1。Mochi2D 使用 MIT 许可，附带的第三方代码遵守各自许可，相关声明收录在 `ui/` 中。
+
 Required Notice: Copyright (c) 2026 Rockau
 
 ## 上游 NOTICE / Upstream NOTICE

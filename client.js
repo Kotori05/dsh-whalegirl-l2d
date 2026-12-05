@@ -16,19 +16,23 @@ window.__ModuleLoader__.load({
     }
     Object.assign(translations.zh, {
       setupTitle: '为 DeepFish 安装 Live2D', setupClose: '收起安装提示', setupOpen: 'Live2D 安装指南',
-      setupRenderer: '缺少渲染器', setupModel: '缺少模型', setupRepo: '原项目与编译说明',
-      setupSdk: '获取 Cubism SDK', setupModelSource: '打开模型作者发布页',
-      setupRendererPath: '将编译好的 l2d-render.exe 和随附文件放到',
-      setupModelPath: '按作者说明获取模型，完整解压到',
-      setupRestart: '准备好后重启桌宠。现在可以继续使用简化角色。',
+      setupModel: 'Live2D 模型',
+      setupModelSource: '打开大肥鱼模型发布页',
+      setupZip: '选择模型 ZIP', setupFolder: '选择模型文件夹', setupImporting: '正在导入模型…',
+      setupModelPath: '请选择包含 model3.json、moc3 和贴图的完整模型。也可以把模型文件夹放到',
+      setupStandardPath: '将作者发布的大肥鱼模型解压到以下目录，保留大肥鱼.model3.json 和配套文件。',
+      setupRuntime: '此插件安装缺少 Mochi2D 渲染组件，请重新安装插件。', setupImported: '已导入',
+      setupFallback: '资源准备好之前，会继续显示简化角色。',
     })
     Object.assign(translations.en, {
       setupTitle: 'Install Live2D for DeepFish', setupClose: 'Collapse setup guide', setupOpen: 'Live2D setup guide',
-      setupRenderer: 'Renderer missing', setupModel: 'Model missing', setupRepo: 'Project and build instructions',
-      setupSdk: 'Get the Cubism SDK', setupModelSource: 'Open the model creator’s release page',
-      setupRendererPath: 'Place the built l2d-render.exe and its companion files in',
-      setupModelPath: 'Follow the creator’s instructions and extract the full model into',
-      setupRestart: 'Restart DeepFish after setup. You can keep using the simple character in the meantime.',
+      setupModel: 'Live2D model',
+      setupModelSource: 'Open the DeepFish model release page',
+      setupZip: 'Choose model ZIP', setupFolder: 'Choose model folder', setupImporting: 'Importing model…',
+      setupModelPath: 'Choose a complete model with its model3.json, moc3 and textures, or place its folder in',
+      setupStandardPath: 'Extract the DeepFish model here and keep 大肥鱼.model3.json with its supporting files.',
+      setupRuntime: 'Reinstall DeepFish to restore the bundled Mochi2D renderer.', setupImported: 'Imported',
+      setupFallback: 'The simple character remains available while you prepare these files.',
     })
     const css = `
       [data-phase]:has(> [data-deepfish-underlay]) { isolation: isolate; }
@@ -66,7 +70,9 @@ window.__ModuleLoader__.load({
       .deepfish-setup-item { border-top:1px solid var(--dsw-alias-border-l1); padding-top:12px; margin-top:12px; }
       .deepfish-setup p { color:var(--dsw-alias-label-secondary); margin:6px 0 0; }
       .deepfish-setup code { display:block; overflow-wrap:anywhere; user-select:text; margin-top:5px; padding:5px 8px; background:var(--dsw-alias-bg-layer-2); border-radius:6px; }
-      .deepfish-setup-links { display:flex; flex-wrap:wrap; gap:4px 12px; margin-top:8px; }
+      .deepfish-setup-links { display:flex; flex-wrap:wrap; gap:4px 12px; margin-top:8px; align-items:center; }
+      .deepfish-setup-import { font:inherit; color:inherit; cursor:pointer; border:1px solid var(--dsw-alias-border-l1); border-radius:7px; background:var(--dsw-alias-bg-layer-2); padding:5px 8px; }
+      .deepfish-setup-import:disabled { cursor:wait; opacity:.6; }
       .deepfish-setup a { color:var(--dsw-alias-brand-primary); text-decoration:underline; text-underline-offset:2px; }
       .deepfish-setup > p:last-child { margin-top:12px; }
       button.deepfish-setup, .deepfish-setup-close { cursor:pointer; }
@@ -137,36 +143,74 @@ window.__ModuleLoader__.load({
       return h('a', { href, target: '_blank', rel: 'noopener noreferrer' }, text)
     }
 
-    function Live2DSetup({ setup, t }) {
-      const [collapsed, setCollapsed] = useState(() => {
+    function modelFolderUpload(files) {
+      const assets = files.filter((file) => /\.(?:json|moc3|png|jpe?g|webp|wav|ogg|mp3)$/i.test(file.name))
+      const manifest = new TextEncoder().encode(JSON.stringify(assets.map((file) => ({ path: file.webkitRelativePath || file.name, size: file.size }))))
+      const header = new Uint8Array(4)
+      new DataView(header.buffer).setUint32(0, manifest.byteLength)
+      return new Blob([header, manifest, ...assets], { type: 'application/x-deepfish-model-folder' })
+    }
+
+    function Live2DSetup({ setup, t, requested, onClose }) {
+      const zipInput = useRef(null)
+      const folderInput = useRef(null)
+      const [progress, setProgress] = useState(null)
+      const [collapsePreference, setCollapsePreference] = useState(() => {
         try { return localStorage.getItem(setupDismissedKey) === '1' } catch { return false }
       })
+      const importEnabled = setup?.importEnabled === true
+      const ready = Boolean(setup?.model && setup.runtimeAvailable)
+      const collapsed = !requested && collapsePreference
       const control = useRef(null)
       const transferFocus = useRef(false)
       useLayoutEffect(() => {
-        if (!transferFocus.current) return
+        if (!requested && !transferFocus.current) return
         transferFocus.current = false
         control.current?.focus({ preventScroll: true })
-      }, [collapsed])
+      }, [collapsed, requested])
       function collapse(value) {
-        transferFocus.current = true
-        setCollapsed(value)
+        transferFocus.current = !ready
+        if (value) onClose()
+        if (ready) return
+        setCollapsePreference(value)
         try { localStorage.setItem(setupDismissedKey, value ? '1' : '0') } catch { /* storage unavailable */ }
       }
-      if (!setup) return null
+      async function upload(event, folder) {
+        const files = Array.from(event.currentTarget.files ?? [])
+        event.currentTarget.value = ''
+        if (!importEnabled || !files.length || progress?.busy) return
+        setProgress({ busy: true })
+        try {
+          const response = await fetch('/deepfish/view/model/import', {
+            method: 'POST',
+            headers: { 'content-type': folder ? 'application/x-deepfish-model-folder' : 'application/zip' },
+            body: folder ? modelFolderUpload(files) : files[0],
+          })
+          const result = await response.json()
+          if (!response.ok || !result.ok) throw new Error(result.reason || t('failure'))
+          setProgress({ text: `${t('setupImported')} ${result.name}` })
+        } catch (error) {
+          setProgress({ text: error.message || t('failure'), error: true })
+        }
+      }
+      if (!setup || (ready && !requested)) return null
       if (collapsed) return h('button', { ref: control, type: 'button', className: 'deepfish-setup', onClick: () => collapse(false) }, t('setupOpen'))
       return h('section', { className: 'deepfish-setup deepfish-setup-panel', 'aria-labelledby': 'deepfish-setup-title' },
         h('header', null, h('h2', { id: 'deepfish-setup-title' }, t('setupTitle')),
           h('button', { ref: control, type: 'button', className: 'deepfish-setup-close', 'aria-label': t('setupClose'), onClick: () => collapse(true) }, '×')),
-        setup.renderer && h('div', { className: 'deepfish-setup-item' },
-          h('h3', null, t('setupRenderer')),
-          h('p', null, t('setupRendererPath')), h('code', null, setup.renderer.path),
-          h('div', { className: 'deepfish-setup-links' }, setupLink(setup.renderer.source, t('setupRepo')), setupLink(setup.renderer.sdk, t('setupSdk')))),
-        setup.model && h('div', { className: 'deepfish-setup-item' },
+        h('div', { className: 'deepfish-setup-item' },
           h('h3', null, t('setupModel')),
-          h('p', null, t('setupModelPath')), h('code', null, setup.model.path),
-          h('div', { className: 'deepfish-setup-links' }, setupLink(setup.model.source, t('setupModelSource')))),
-        h('p', null, t('setupRestart')))
+          setup.model ? h('p', null, setup.model) : h(React.Fragment, null,
+            h('p', null, t(importEnabled ? 'setupModelPath' : 'setupStandardPath')), h('code', null, setup.modelDir)),
+          importEnabled && h('input', { hidden: true, ref: zipInput, type: 'file', accept: '.zip,application/zip', onChange: (event) => void upload(event, false) }),
+          importEnabled && h('input', { hidden: true, ref: folderInput, type: 'file', webkitdirectory: '', multiple: true, onChange: (event) => void upload(event, true) }),
+          h('div', { className: 'deepfish-setup-links' },
+            importEnabled && h('button', { type: 'button', className: 'deepfish-setup-import', disabled: progress?.busy, onClick: () => zipInput.current?.click() }, t('setupZip')),
+            importEnabled && h('button', { type: 'button', className: 'deepfish-setup-import', disabled: progress?.busy, onClick: () => folderInput.current?.click() }, t('setupFolder')),
+            setupLink(setup.modelSource, t('setupModelSource'))),
+          progress && h('p', { role: progress.error ? 'alert' : 'status' }, progress.busy ? t('setupImporting') : progress.text)),
+        !setup.runtimeAvailable && h('p', null, t('setupRuntime')),
+        !ready && h('p', null, t('setupFallback')))
     }
 
     function EmbeddedPet({ locale }) {
@@ -184,6 +228,7 @@ window.__ModuleLoader__.load({
       const [position, setPosition] = useState(() => storedPosition() || { x: innerWidth - 170, y: innerHeight - 335 })
       const [bounds, setBounds] = useState(null)
       const [menu, setMenu] = useState(null)
+      const [modelEditorOpen, setModelEditorOpen] = useState(false)
       const [bubbleTarget, setBubbleTarget] = useState(null)
       const [handleRevealed, setHandleRevealed] = useState(false)
       const handleTimer = useRef(null)
@@ -191,6 +236,7 @@ window.__ModuleLoader__.load({
       const menuApi = useRef(null)
       const currentMenuState = useRef(null)
       const currentGeometry = useRef(null)
+      const modelImportEnabled = state?.live2dSetup?.importEnabled === true
       const embedded = state?.mode === 'embedded' && state.owner
       const below = embedded && state.layer === 'below'
       const petVisible = embedded && state.running && state.visible && !state.switching && (!below || target)
@@ -266,14 +312,6 @@ window.__ModuleLoader__.load({
         window.addEventListener('resize', resize)
         return () => { window.removeEventListener('resize', resize); dprQuery?.removeEventListener('change', resize) }
       }, [])
-
-      useEffect(() => {
-        if (!petVisible || !state.frames) return
-        const timer = setTimeout(() => {
-          void post('viewport', { client, width: size.width, height: size.height - size.headroom, scaleFactor: viewport[2] }).catch(() => {})
-        }, 120)
-        return () => clearTimeout(timer)
-      }, [petVisible, state?.frames, client, size, viewport])
 
       function hideHandleSoon() {
         if (handleTimer.current !== null) return
@@ -452,7 +490,10 @@ window.__ModuleLoader__.load({
             actions: [{
               label: t('playSkit'),
               onClick: () => post('settings', { playSkit: true }),
-            }, {
+            }, ...(modelImportEnabled ? [{
+              label: t('setupModel'),
+              onClick() { setModelEditorOpen(true) },
+            }] : []), {
               label: t('quit'),
               async onClick() {
                 await post('quit', { client })
@@ -468,7 +509,7 @@ window.__ModuleLoader__.load({
           if (active) parent.textContent = t('failure')
         })
         return () => { active = false; menuApi.current = null; parent.replaceChildren() }
-      }, [menu, locale])
+      }, [menu, locale, modelImportEnabled])
 
       useEffect(() => {
         if (menu) menuApi.current?.update(currentMenuState.current)
@@ -476,7 +517,7 @@ window.__ModuleLoader__.load({
 
       const scene = petVisible ? h('iframe', {
         ref: frame, className: 'deepfish-embedded-frame', title: 'DeepFish',
-        src: `/deepfish/view/index.html?surface=dsh&mode=web&frames=${state.frames ? 1 : 0}&fixedViewport=1&headroom=${size.headroom}${below ? '&layer=below' : ''}`,
+        src: `/deepfish/view/index.html?surface=dsh&fixedViewport=1&headroom=${size.headroom}${below ? '&layer=below' : ''}`,
         referrerPolicy: 'no-referrer', 'aria-hidden': below || undefined, tabIndex: -1,
         'data-below': below || undefined, style: { left: located.x, top: located.y, width: size.width, height: size.height },
       }) : null
@@ -512,7 +553,9 @@ window.__ModuleLoader__.load({
       }, '⚙')
       return h(React.Fragment, null, h('span', { ref: marker, hidden: true }),
         below ? target && scene && createPortal(h('div', { 'data-deepfish-underlay': '' }, scene), target) : scene,
-        handle, bubbleClose, desktopMenu, h(Live2DSetup, { setup: state?.live2dSetup, t }))
+        handle, bubbleClose, desktopMenu, h(Live2DSetup, {
+          setup: state?.live2dSetup, t, requested: modelImportEnabled && modelEditorOpen, onClose: () => setModelEditorOpen(false),
+        }))
     }
 
     return {

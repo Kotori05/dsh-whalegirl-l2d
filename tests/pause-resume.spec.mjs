@@ -12,10 +12,7 @@ function makeSupervisor() {
     pluginRoot: process.cwd(),
     pluginDesktopDir: process.cwd(),
     log: { info() {}, warn() {}, error() {}, debug() {} },
-    frameHub: { stats: () => ({}), publish() {}, subscribe: () => ({ unsubscribe() {} }) },
     server: null,
-    backend: {},
-    createRenderer: () => ({ on() {}, sendAll: () => 0, send: () => true, stop() {}, resize() {}, stats: () => ({}) }),
   })
   supervisor.stop = async () => { calls.stop += 1 }
   supervisor.start = async () => { calls.start += 1; return { ok: true } }

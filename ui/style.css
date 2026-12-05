@@ -45,7 +45,7 @@ body.booting #notice {
   opacity: 0;
 }
 
-#stage {
+:is(#stage,#model-stage,.model-stage) {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -54,12 +54,16 @@ body.booting #notice {
   background: transparent;
 }
 
-body.desktop-layout #stage {
+body.desktop-layout :is(#stage,#model-stage,.model-stage) {
   top: var(--desktop-top);
   right: var(--desktop-right);
   width: calc(100vw - var(--desktop-right));
   height: calc(100vh - var(--desktop-top));
 }
+
+#model-stage, .model-stage { pointer-events: none; opacity: 0; }
+body.model-active #stage { opacity: 0; }
+body.model-active #model-stage { opacity: 1; }
 
 /* 桌面气泡用独立留白，其他页面按当前帧 Alpha 占用率选择位置。 */
 .bubble {
@@ -207,13 +211,13 @@ body.dsh-page-mode {
   height: 100%;
 }
 
-body.dsh-page-mode #stage,
-body.desktop-layout #stage,
+body.dsh-page-mode :is(#stage,#model-stage,.model-stage),
+body.desktop-layout :is(#stage,#model-stage,.model-stage),
 #grip {
   touch-action: none;
 }
 
-body.dsh-embedded #stage {
+body.dsh-embedded :is(#stage,#model-stage,.model-stage) {
   --embedded-ratio: 0.75;
   --embedded-height: max(64px, calc(100vh - clamp(80px, 32vh, 148px)));
   inset: auto auto 0 50%;
@@ -226,7 +230,7 @@ body.dsh-embedded #bubble-text {
   max-height: max(40px, calc(clamp(80px, 32vh, 148px) - 40px));
 }
 
-body.dsh-fixed-viewport #stage {
+body.dsh-fixed-viewport :is(#stage,#model-stage,.model-stage) {
   inset: var(--embedded-headroom, 96px) 0 0;
   width: 100vw;
   height: calc(100vh - var(--embedded-headroom, 96px));

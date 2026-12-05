@@ -6,13 +6,13 @@
   <meta name="color-scheme" content="light">
   <!-- 页面只从本机控制通道加载；禁止外部资源与内联脚本以外的任何来源 -->
   <meta http-equiv="Content-Security-Policy"
-        content="default-src 'none'; img-src 'self' data:; media-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; font-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+        content="default-src 'none'; img-src 'self' data:; media-src 'none'; style-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src blob:; connect-src 'self'; font-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>DeepFish</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body class="booting">
-  <!-- Live2D 帧画在这里；窗口本身透明，只有画布上有内容的地方能看到 -->
   <canvas id="stage" width="420" height="600"></canvas>
+  <canvas id="model-stage" aria-hidden="true"></canvas>
   <!-- 右下角缩放柄：仅显式拖动此手柄才改变窗口尺寸 -->
   <div id="grip" title="拖动调整大小"></div>
   <div id="debug" class="hidden"></div>

@@ -10,6 +10,8 @@ node_modules/
 /sdk/
 /renderer/build/
 /ui/vendor/live2dcubismcore*
+/ui/cubism-framework.js
+/ui/cubism-framework.LICENSE.md
 *.log
 *.zip
 *.tgz

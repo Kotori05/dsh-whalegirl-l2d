@@ -4,7 +4,7 @@ DeepFish 是一个大肥鱼桌宠，可以悬浮在桌面，也可以嵌入 Deep
 
 ## 安装
 
-在 DSH 插件管理器的 npm 安装入口输入 `dsh-whalegirl-l2d`，或在终端运行：
+可以从 DSH 插件管理器的 npm 安装入口安装 `dsh-whalegirl-l2d`，也可以在终端运行以下命令。
 
 ```sh
 dsh plugin --profile web add dsh-whalegirl-l2d
@@ -16,9 +16,9 @@ dsh plugin --profile web add dsh-whalegirl-l2d
 
 ## 可选的 Live2D 画面
 
-安装后可以直接使用内置矢量角色。缺少 Live2D 模型或渲染器时，已登录的 DSH 网页右下角会显示安装指南，列出获取入口和实际放置目录。准备好后重启桌宠。独立悬浮窗口可复用 DSH 的 Electron，也可按插件配置在首次使用时下载。
+从原作者发布页获取大肥鱼模型，或使用你有权使用的其他 Live2D 模型。在 DSH 的「Live2D 安装指南」或内嵌桌宠菜单「Live2D 模型」中选择 ZIP 或完整文件夹，也可以把解压后的模型放到指南显示的目录。保留 `.model3.json`、`.moc3`、贴图及其他引用文件的相对位置。网页内嵌和 Electron 共用本机模型。
 
-本仓库与 npm 包分发插件代码和矢量角色。Live2D 模型、Cubism SDK、编译后的渲染器和 Electron 需单独获取。相关目录与链接见 [DSH 网页内嵌说明](docs/dsh-page-mode.md)。
+插件内置 MIT 许可的 [Mochi2D](https://github.com/waifucave/Mochi2D)，通过 WebGL 2 直接读取 Live2D 导出的模型。用户只需准备模型文件。缺少模型或 WebGL 无法绘制时会显示内置矢量角色。独立悬浮窗口可复用 DSH 的 Electron，也可按插件配置在首次使用时下载。更多说明见 [DSH 网页内嵌说明](docs/dsh-page-mode.md)。
 
 ## 用法和开发
 

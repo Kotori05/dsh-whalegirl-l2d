@@ -23,8 +23,6 @@ const DATA_FILES = ['settings.json', 'api.json']
 const ROOT_FILES = ['affection.json', 'memory.json', 'memory-archive.json', 'errors.log']
 /** 需要整体复制的目录（相对运行时根）。 */
 const ROOT_DIRS = [
-  { from: 'bin', to: 'bin' },
-  { from: join('renderer', 'build', 'Release'), to: join('renderer', 'build', 'Release') },
   { from: 'model', to: 'model' },
   { from: 'prompt', to: 'prompt' },
   { from: join('tray'), to: join('tray') },

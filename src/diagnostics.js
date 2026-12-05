@@ -128,9 +128,6 @@ export function summarize(snapshot) {
     lines.push(`进度：${runtime.progress.phase}${runtime.progress.percent !== undefined ? ' ' + runtime.progress.percent + '%' : ''} ${runtime.progress.detail ?? ''}`.trim())
   }
   lines.push(`Electron：${runtime.electron?.running ? `运行中 pid=${runtime.electron.pid}` : '没在跑'}${runtime.electron?.ready ? '（已握手）' : ''}`)
-  const frames = runtime.frames ?? {}
-  lines.push(`帧：${frames.published ?? 0} 帧，${frames.size ? `${frames.size.width}×${frames.size.height}` : '还没有画面'}`)
-  lines.push(`运行时：${runtime.runtime?.running ? `运行中 pid=${runtime.runtime.pid}` : '没在跑'}`)
   lines.push(`工具：${snapshot.tools ?? 0} 个`)
   if (runtime.lastError) lines.push(`最后错误：${runtime.lastError}`)
   if (snapshot.integrity?.low) {

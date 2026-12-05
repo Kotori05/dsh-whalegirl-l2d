@@ -236,7 +236,8 @@ export class WebRuntime extends EventEmitter {
   load() {
     mkdirSync(this.dir, { recursive: true })
     const settings = readJsonSafe(this.settingsFile, null)
-    if (settings && typeof settings === 'object') this.settings = { ...DEFAULT_SETTINGS, ...settings }
+    const startHidden = this.getConfig().startHidden ?? DEFAULT_SETTINGS.start_hidden
+    this.settings = { ...DEFAULT_SETTINGS, start_hidden: startHidden, hidden: startHidden, ...settings }
     const affection = readJsonSafe(this.affectionFile, null)
     if (affection && typeof affection === 'object') this.affection = { score: 0, level: 0, lastAt: 0, ...affection }
     const memory = readJsonSafe(this.memoryFile, null)
@@ -416,6 +417,7 @@ export class WebRuntime extends EventEmitter {
       hidden: this.settings.hidden,
       start_hidden: this.settings.start_hidden,
       follow_mouse: this.settings.follow_mouse,
+      tex_scale: this.settings.tex_scale,
       keep_on_screen: this.settings.keep_on_screen,
       hide_on_fullscreen: this.settings.hide_on_fullscreen,
       idle_seconds: this.settings.idle_seconds,
@@ -598,7 +600,7 @@ export class WebRuntime extends EventEmitter {
         }
         if (changed.idle_seconds !== undefined) this.performance.deferIdle()
         if (changed.outfit) this.syncTemporaryOutfit()
-        if (changed.outfit || changed.shape || changed.scale) this.emit('resize', {
+        if (['outfit', 'shape', 'scale', 'fps', 'follow_mouse', 'tex_scale', 'bubble_seconds', 'bubble_scale'].some((key) => Object.hasOwn(changed, key))) this.emit('resize', {
           shape: this.settings.shape,
           scale: this.settings.scale,
           wearing: [...this.settings.outfit],

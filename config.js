@@ -36,15 +36,14 @@ export const DEFAULTS = Object.freeze({
   // —— 显示层 ——
   /** auto = Electron 能用就用，起不来就退回浏览器页面；browser = 完全不用 Electron。 */
   displayMode: 'auto',
-  // —— 运行时 ——
-  /** 运行时选择：auto = 有原生 exe 就用，没有就退回内置 JS 运行时（不依赖 exe）。 */
-  runtimeMode: 'auto',
-  preferLive2D: false,
   electronVersion: '39.8.10',
   electronMirror: '',
+
+  // —— 模型与旧数据 ——
   runtimeDir: '',
   legacyDir: '',
   modelPath: '',
+  allowCustomModels: true,
 
   // —— 窗口 / 渲染 ——
   fps: 60,
@@ -120,18 +119,16 @@ export function buildSchema() {
     keepAliveOnPluginReload: z.boolean().default(D.keepAliveOnPluginReload).description('插件热重载时由新实例接管桌宠，不重启进程'),
     hostLeaseTimeoutMs: z.number().min(10000).max(600000).default(D.hostLeaseTimeoutMs).description('DSH Host 消失后宽限多久让桌宠自行退出（毫秒）'),
     preserveDataOnUninstall: z.boolean().default(D.preserveDataOnUninstall).description('卸载插件时保留用户数据'),
-    autoMigrate: z.boolean().default(D.autoMigrate).description('首次启动时自动从旧 DeepFish 安装目录迁移运行时与用户数据'),
+    autoMigrate: z.boolean().default(D.autoMigrate).description('首次启动时自动从旧 DeepFish 安装目录迁移数据与模型资产'),
 
     displayMode: z.union(['auto', 'electron', 'browser']).default(D.displayMode)
       .description('auto=Electron 能用就用、起不来退回浏览器页面；electron=只用 Electron；browser=完全不用 Electron（浏览器打开本机页面）'),
-    runtimeMode: z.union(['auto', 'native', 'web', 'renderer']).default(D.runtimeMode)
-      .description('auto=有原生运行时就用、没有就退回内置 JS 运行时（不依赖 exe）；native=只用原生；web=只用内置 JS；renderer=只驱动 l2d-render.exe'),
-    preferLive2D: z.boolean().default(D.preferLive2D)
-      .description('auto 模式下：如果只有渲染器没有原生运行时，优先出 Live2D 画面（代价是没有工具与事件）'),
-    electronVersion: z.string().pattern(/^\d+\.\d+\.\d+$/).default(D.electronVersion).description('插件管理的 Electron 精确版本'),    electronMirror: z.string().default(D.electronMirror).description('Electron 下载镜像前缀，留空用内置列表'),
-    runtimeDir: z.string().default(D.runtimeDir).description('DeepFish 运行时目录，留空用 <DSH_HOME>/deepfish/runtime/deepfish'),
+    electronVersion: z.string().pattern(/^\d+\.\d+\.\d+$/).default(D.electronVersion).description('插件管理的 Electron 精确版本'),
+    electronMirror: z.string().default(D.electronMirror).description('Electron 下载镜像前缀，留空用内置列表'),
+    runtimeDir: z.string().default(D.runtimeDir).description('DeepFish 模型资源根目录，留空时自动选择'),
     legacyDir: z.string().default(D.legacyDir).description('旧 DeepFish 安装目录，用于首次迁移；留空自动探测'),
-    modelPath: z.string().default(D.modelPath).description('Live2D 模型路径，留空在模型目录里自动找'),
+    modelPath: z.string().default(D.modelPath).description('Live2D 模型文件路径，留空时自动查找 model/ 下的模型（优先大肥鱼）'),
+    allowCustomModels: z.boolean().default(D.allowCustomModels).description('允许导入和加载自定义 Live2D 模型，默认开启；关闭后仅加载大肥鱼模型'),
 
     fps: z.union([30, 60]).default(D.fps).description('渲染帧率'),
     scale: z.number().min(0.5).max(2).default(D.scale).description('显示大小倍数'),

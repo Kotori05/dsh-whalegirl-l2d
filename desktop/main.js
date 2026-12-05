@@ -1114,9 +1114,7 @@ if (!app.requestSingleInstanceLock()) {
     clearInterval(healthTimer)
   })
 
-  // 透明无边框窗口在 Windows 上开硬件加速容易出现整窗闪烁，关掉更稳（画面本身走帧流，不受影响）
-app.disableHardwareAcceleration()
-
+  // Cubism Web 在透明窗口中直接使用 WebGL 2 绘制。
 app.whenReady().then(async () => {
     app.setAppUserModelId('local.deepfish.desktop.pet')
     try {

@@ -2,10 +2,14 @@ import { request } from 'node:http'
 import { pipeline } from 'node:stream/promises'
 
 export const WEB_DISPLAY_PATH = '/deepfish/view/'
-const UI_FILES = new Set(['index.html', 'app.js', 'layout.js', 'style.css', 'web-character.js', 'context-menu.js'])
-const PAGE_ROUTES = new Map([
-  ['frames', 'GET'], ['pet/config', 'GET'], ['pet/ui-events', 'GET'], ['pet/input', 'POST'],
+const UI_FILES = new Set([
+  'index.html', 'app.js', 'layout.js', 'style.css', 'web-character.js', 'context-menu.js',
+  'mochi-character.js', 'mochi-runtime.js',
 ])
+const PAGE_ROUTES = new Map([
+  ['pet/config', 'GET'], ['pet/ui-events', 'GET'], ['pet/input', 'POST'], ['pet/model/info', 'GET'],
+])
+const MODEL_ASSET = /^pet\/model\/[^?]+\.(?:json|moc3|png|jpe?g|webp|wav|ogg|mp3)$/i
 
 function json(res, status, value) {
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
@@ -27,7 +31,7 @@ async function readPayload(req) {
 }
 
 /** A DSH-authenticated, same-origin surface. The loopback credentials stay on the Host. */
-export function registerWebDisplay({ web, connection, server, getState, setPresentation, setViewport, quitEmbedded }) {
+export function registerWebDisplay({ web, connection, server, getState, setPresentation, quitEmbedded, importModel }) {
   return web.register({
     kind: 'prefix',
     path: WEB_DISPLAY_PATH.slice(0, -1),
@@ -47,10 +51,6 @@ export function registerWebDisplay({ web, connection, server, getState, setPrese
           const result = await setPresentation(await readPayload(req))
           return json(res, result.ok ? 200 : 409, result)
         }
-        if (path === 'viewport' && method === 'POST') {
-          const result = setViewport(await readPayload(req))
-          return json(res, result.ok ? 200 : 409, result)
-        }
         if (path === 'quit' && method === 'POST') {
           const { client } = await readPayload(req)
           const result = await quitEmbedded(client)
@@ -60,12 +60,19 @@ export function registerWebDisplay({ web, connection, server, getState, setPrese
           const ok = await server.onControl(await readPayload(req))
           return json(res, ok === false ? 409 : 200, { ok: ok !== false })
         }
+        if (path === 'model/import' && method === 'POST' && importModel) {
+          const result = await importModel(req)
+          return json(res, result.status, result.body)
+        }
         const asset = UI_FILES.has(path) && method === 'GET'
-        if (!asset && PAGE_ROUTES.get(path) !== method) return json(res, 404, { error: 'Not found' })
+        const modelResource = method === 'GET' && MODEL_ASSET.test(path)
+        if (!asset && !modelResource && PAGE_ROUTES.get(path) !== method) return json(res, 404, { error: 'Not found' })
         if (!server.port) return json(res, 503, { error: 'DeepFish is starting' })
         const upstreamUrl = new URL(asset ? `${server.uiPrefix}/${path}` : `/${path}`, server.baseUrl)
         if (!asset) upstreamUrl.searchParams.set('ticket', server.browserTicket)
         if (path === 'pet/ui-events') upstreamUrl.searchParams.set('since', String(Number(url.searchParams.get('since')) || 0))
+        const revision = url.searchParams.get('revision')
+        if (modelResource && revision !== null) upstreamUrl.searchParams.set('revision', revision)
         const body = method === 'POST' ? JSON.stringify(await readPayload(req)) : undefined
         await new Promise((resolve, reject) => {
           const upstream = request(upstreamUrl, {

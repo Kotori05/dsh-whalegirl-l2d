@@ -5,7 +5,7 @@
  *   - DSH 原生工具（不再需要 `dafeiyu-mcp` / `FishPet.Mcp.exe`）
  *   - Agent 工作事件联动（不再需要 `dafeiyu-hooks`）
  *   - Electron 桌面窗口的子进程管理（含运行时自动供给）
- *   - Live2D 原生渲染器的帧桥
+ *   - Mochi2D 模型导入与资源服务
  *   - 用户配置、数据迁移与诊断
  *
  * 生命周期（任务书 §2.2）：
@@ -15,27 +15,27 @@
  *   （Host Lease 会把它们收走，插件热重载也能接管）。
  */
 import { Config, DEFAULTS, NAMESPACE, snapshot, validateConfig } from './config.js'
-import { directories, pluginPaths, runtimeLayout } from './src/paths.js'
+import { directories, pluginPaths } from './src/paths.js'
 import { createLogger } from './src/logging.js'
-import { BackendClient } from './src/backend-client.js'
 import { ControlServer } from './src/control-server.js'
 import { EventBridge } from './src/event-bridge.js'
-import { FrameHub } from './src/frame-hub.js'
 import { RuntimeFacade } from './src/runtime-facade.js'
 import { RuntimeSupervisor } from './src/runtime-supervisor.js'
 import { WebRuntime } from './src/web-runtime.js'
 import { readJsonSafe, writeJsonAtomic } from './src/atomic.js'
 import { registerWebDisplay } from './src/web-display.js'
-import { diffSchemas, mergeLiveSchemas, registerTools } from './src/tool-adapter.js'
+import { registerTools } from './src/tool-adapter.js'
 import { migrate } from './src/data-migration.js'
-import { describeMissing, inspectSetup, LINKS } from './src/setup-wizard.js'
-import { locateModel, resolveModelFile, toModelUrl } from './src/model-library.js'
+import { describeMissing, hasMochiRuntime, inspectSetup, LINKS } from './src/setup-wizard.js'
+import { locateModel, resolveModelFile, supplementaryModelFiles, toModelUrl } from './src/model-library.js'
+import { createModelImportHandler } from './src/model-import-request.js'
 import * as diagnostics from './src/diagnostics.js'
 import { TOOL_SCHEMAS } from './src/tool-schemas.js'
 import { OUTFIT_EXPRESSIONS } from './src/visual.js'
 import { randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import manifest from './package.json' with { type: 'json' }
 
 /** Cordis 插件名。 */
 export const name = 'deepfish-desktop-pet'
@@ -65,7 +65,7 @@ export function apply(ctx, rawConfig) {
     tag: 'deepfish',
     console: process.env.DEEPFISH_VERBOSE === '1',
   })
-  logger.info('插件加载', { version: '1.0.6', node: process.versions.node, profile: process.env.DSH_PROFILE ?? null })
+  logger.info('插件加载', { version: manifest.version, node: process.versions.node, profile: process.env.DSH_PROFILE ?? null })
   for (const problem of problems) logger.warn('配置提醒：', problem)
   for (const directory of [dirs.data, dirs.runtime, dirs.logs, dirs.deepfish]) {
     try {
@@ -75,14 +75,11 @@ export function apply(ctx, rawConfig) {
     }
   }
 
-  const frameHub = new FrameHub({ log: logger })
-  const backend = new BackendClient({ runtimeRoot: dirs.deepfish, log: logger })
   // 纯 JS 运行时：没有原生 exe 时也能说话、记事、算羁绊、跑番茄钟
   const webRuntime = new WebRuntime({
     dirs, log: logger, config: getConfig,
     canAutoplay: () => visible && !closed && !requestedMode &&
-      (presentation.mode !== 'embedded' || webAvailable()) &&
-      (!supervisor.state.hasFrames || Boolean(frameHub.latest)),
+      (presentation.mode !== 'embedded' || webAvailable()),
   }).load()
   const nonce = randomBytes(16).toString('hex')
   const web = ctx.get?.('webServer')
@@ -115,36 +112,50 @@ export function apply(ctx, rawConfig) {
   const runtimeHint = () => {
     const state = supervisor?.state
     if (!state) return '桌宠还在启动'
-    if (state.mode === 'web') return '桌宠在用内置 JS 运行时（没有 Live2D 画面）'
     if (state.phase === 'runtime-unavailable') return '桌宠的 Electron 运行时还没准备好（首次使用要下载，见 DSH 设置页或诊断报告）'
-    if (state.mode === 'none') return '桌宠运行时不可用：缺少 headless 运行时或 Live2D 模型，先跑一次运行时安装/迁移'
     return '桌宠没有在运行'
   }
 
-  /** 模型探测缓存：目录或配置变了才重新扫。 */
+  const selectionFile = join(dirs.data, 'live2d-model.json')
+  let importedModelPath = readJsonSafe(selectionFile)?.modelPath
   let cachedModel = null
   let cachedModelKey = ''
+  let modelCheckedAt = -Infinity
+  let modelRevision = 0
+  const customModelsAllowed = () => getConfig().allowCustomModels === true
   function currentModel() {
-    const config = getConfig()
-    const key = `${dirs.deepfish}|${config.modelPath ?? ''}`
-    if (key !== cachedModelKey) {
-      cachedModelKey = key
-      try {
-        cachedModel = locateModel({ root: dirs.deepfish, modelPath: config.modelPath })
-      } catch (error) {
-        logger.warn('模型扫描失败', error?.message)
-        cachedModel = null
-      }
-      if (cachedModel) logger.info('找到 Live2D 模型', cachedModel.name, cachedModel.dir)
+    const custom = customModelsAllowed()
+    const modelPath = (custom ? importedModelPath : null) ?? getConfig().modelPath
+    const key = JSON.stringify([dirs.deepfish, modelPath, custom])
+    if (key === cachedModelKey && (cachedModel || Date.now() - modelCheckedAt < 4000)) return cachedModel
+    cachedModelKey = key
+    modelCheckedAt = Date.now()
+    const previousManifest = cachedModel?.modelJson
+    try {
+      cachedModel = locateModel({ root: dirs.deepfish, modelPath, standardOnly: !custom })
+    } catch (error) {
+      logger.warn('模型扫描失败', error?.message)
+      cachedModel = null
     }
+    if (cachedModel?.modelJson !== previousManifest) modelRevision += 1
     return cachedModel
   }
 
+  const modelImport = createModelImportHandler({
+    dataDir: dirs.data,
+    log: logger,
+    enabled: customModelsAllowed,
+    activate({ modelPath }) {
+      writeJsonAtomic(selectionFile, { modelPath })
+      importedModelPath = modelPath
+      cachedModelKey = ''
+      pushUi({ type: 'live2d-model-changed' })
+    },
+  })
+
   const server = new ControlServer({
     log: logger,
-    frameHub,
     uiDir: pluginPaths.ui,
-    dataDir: dirs.data,
     controlFile: dirs.control,
     getConfig,
     // 页面只拿到必要的可视状态，不暴露记忆正文、Token 或内部路径。
@@ -160,6 +171,9 @@ export function apply(ctx, rawConfig) {
           temporary_outfit: runtime.isWeb ? webRuntime.temporaryOutfit : [],
           bubble_scale: current?.bubble_scale ?? current?.bubbleScale ?? getConfig().bubbleScale ?? 1,
           bubble_seconds: current?.bubble_seconds ?? current?.bubbleSeconds ?? getConfig().bubbleSeconds ?? 0,
+          fps: current?.fps ?? getConfig().fps,
+          follow_mouse: current?.follow_mouse ?? getConfig().followMouse,
+          tex_scale: current?.tex_scale,
         }
       } catch {
         return { shape: 'small', scale: 1, outfit: [], wearing: [] }
@@ -197,7 +211,6 @@ export function apply(ctx, rawConfig) {
           const result = await runtime.call('update_settings', settings)
           if (result?.isError) throw new Error('体型/大小设置更新失败')
         }
-        supervisor?.applyVisual?.()
         const updated = await runtime.state()
         const wearing = updated?.wearing ?? updated?.outfit ?? []
         pushUi({
@@ -217,7 +230,6 @@ export function apply(ctx, rawConfig) {
     },
     onState: (state) => {
       logger.debug('electron 状态', state)
-      if (supervisor.state.display !== 'embedded' || requestedMode === 'desktop') supervisor.setWindowSize(state)
     },
     onQuitRequest: (reason) => void userQuit(reason),
     // spawn 成功不代表窗口起来了：只有握手才算真的就绪
@@ -225,47 +237,32 @@ export function apply(ctx, rawConfig) {
     // 浏览器显示时，地址里要带运行时模式（页面据此决定画帧还是画矢量角色）
     getMode: () => supervisor?.state?.mode ?? 'web',
     getFrames: () => supervisor?.state?.hasFrames === true,
-    // Live2D 模型：有就给页面，没有就退回矢量角色
     getModelInfo: () => {
       const model = currentModel()
-      // Core 由用户自己提供（许可在他手上）：插件目录 ui/vendor/ 或数据目录 web-sdk/ 二选一
-      const coreAvailable = existsSync(join(pluginPaths.root, 'ui', 'vendor', 'live2dcubismcore.min.js'))
-        || existsSync(join(dirs.data, 'web-sdk', 'live2dcubismcore.min.js'))
-      if (!model) {
-        return {
-          available: false,
-          coreAvailable,
-          reason: `没有找到模型（${join(dirs.deepfish, 'model')} 下的 *.model3.json）`,
-        }
-      }
+      const assets = { runtimeAvailable: hasMochiRuntime(), revision: modelRevision }
+      if (!model) return { ...assets, available: false }
       return {
+        ...assets,
         available: true,
-        coreAvailable,
         name: model.name,
-        moc: toModelUrl(model.dir, model.moc),
-        textures: model.textures.map((file) => toModelUrl(model.dir, file)),
-        physics: model.physics ? toModelUrl(model.dir, model.physics) : null,
-        version: model.version,
-        groups: model.groups,
+        manifest: toModelUrl(model.dir, model.modelJson),
+        ...supplementaryModelFiles(model),
       }
     },
-    resolveModelFile: (relative) => {
+    resolveModelFile: (relative, revision) => {
       const model = currentModel()
-      return model ? resolveModelFile(model.dir, relative) : null
+      return model && (revision == null || revision === String(modelRevision)) ? resolveModelFile(model.dir, relative) : null
     },
   })
 
   const supervisor = new RuntimeSupervisor({
-    getVisualState: () => ({ shape: webRuntime.state().shape, wearing: [...webRuntime.state().wearing, ...webRuntime.temporaryOutfit] }),
     getPresentation: () => requestedMode ?? presentation.mode,
     getConfig,
     dirs,
     pluginRoot: pluginPaths.root,
     pluginDesktopDir: pluginPaths.desktop,
     log: logger,
-    frameHub,
     server,
-    backend,
   })
 
   /** 工具/事件只认这个门面：内部决定走原生 HTTP 还是内置 JS 运行时。 */
@@ -295,59 +292,22 @@ export function apply(ctx, rawConfig) {
 
   const runtime = new RuntimeFacade({
     log: logger,
-    backend,
     webRuntime,
     async beforeCall(name) {
       if (PET_ON_DEMAND.has(name)) await ensureRunning()
-      const renderer = supervisor.renderer
-      if ((name !== 'say' && name !== 'coax') || !renderer?.once || frameHub.latest) return
-      // 模型加载期间渲染器会丢动作指令。等首次出帧再开始演出。
-      await new Promise((resolve) => {
-        const finish = () => {
-          clearTimeout(timer)
-          renderer.off('first-frame', finish)
-          renderer.off('exit', finish)
-          resolve()
-        }
-        const timer = setTimeout(finish, 10000)
-        renderer.once('first-frame', finish)
-        renderer.once('exit', finish)
-      })
     },
-    getMode: () => supervisor.state.mode,
+    getMode: () => 'web',
   })
 
-  // JS 运行时的事件 → 桌面页面（气泡/心情/显隐/退出）
   webRuntime.on('bubble', (event) => pushUi({ type: 'bubble', text: event.text, seconds: event.seconds }))
   webRuntime.on('mood', (event) => pushUi({ type: 'mood', mood: event.mood, seconds: event.seconds }))
-  webRuntime.on('performance', (event) => {
-    if (event.type === 'render-commands') {
-      for (const command of event.commands) supervisor.sendRenderer(command)
-      return
-    }
-    pushUi(event)
-  })
-  webRuntime.on('temporary-outfit', ({ wearing, previous }) => {
-    const permanent = webRuntime.state().wearing
-    for (const item of new Set([...wearing, ...previous])) {
-      const enabled = wearing.includes(item) || permanent.includes(item)
-      supervisor.sendRenderer(`exp ${OUTFIT_EXPRESSIONS[item]} ${enabled ? 1 : 0}`)
-    }
-    pushUi({ type: 'temporary-outfit', wearing })
-  })
+  webRuntime.on('performance', (event) => pushUi(event))
+  webRuntime.on('temporary-outfit', ({ wearing }) => pushUi({ type: 'temporary-outfit', wearing }))
   webRuntime.on('hidden', (event) => pushUi({ type: 'visible', value: event.value !== true }))
   webRuntime.on('quit', () => pushUi({ type: 'quit' }))
-  webRuntime.on('resize', (event) => {
-    pushUi({
-      type: 'config',
-      config: {
-        shape: event.shape,
-        scale: event.scale,
-        outfit: event.wearing ?? webRuntime.state().wearing,
-        wearing: event.wearing ?? webRuntime.state().wearing,
-      },
-    })
-    supervisor?.applyVisual?.()
+  webRuntime.on('resize', () => {
+    const { shape, scale, wearing, fps, follow_mouse, tex_scale, bubble_seconds, bubble_scale } = webRuntime.state()
+    pushUi({ type: 'config', config: { shape, scale, wearing, fps, follow_mouse, tex_scale, bubble_seconds, bubble_scale } })
   })
 
   const bridge = new EventBridge({
@@ -362,14 +322,10 @@ export function apply(ctx, rawConfig) {
   })
 
   let toolsHandle = null
-  let liveSchemasApplied = false
   let closed = false
   let bootstrapPromise = null
   let lastConfigJson = JSON.stringify(initial)
   let quitTimer = null
-  let stateTimer = null
-  let memTimer = null
-  let lastSpeechJson = ''
 
   function setPresentation(payload) {
     const task = presentationQueue.then(async () => {
@@ -386,7 +342,6 @@ export function apply(ctx, rawConfig) {
           if (!result.ok) return result
           await runtime.call('show', {}).catch((error) => logger.debug('同步出场状态失败', error?.message))
           pushUi({ type: 'visible', value: true })
-          startStateWatch()
         }
         presentation = { mode, layer }
         writeJsonAtomic(presentationFile, presentation)
@@ -420,35 +375,18 @@ export function apply(ctx, rawConfig) {
     },
   }), 'DeepFish presentation tool')
 
-  let setupStatus = null
-  let setupCheckedAt = -Infinity
-  let setupModelPath
   function live2dSetup() {
-    const { modelPath } = getConfig()
-    if (modelPath === setupModelPath && Date.now() - setupCheckedAt < 4000) return setupStatus
-    const layout = runtimeLayout(dirs.deepfish, modelPath)
-    const renderer = existsSync(layout.renderer) ? null : {
-      path: dirname(layout.renderer), source: LINKS.repo, sdk: LINKS.cubismSdk,
+    return {
+      model: currentModel()?.name ?? null,
+      importEnabled: customModelsAllowed(),
+      modelSource: LINKS.model,
+      modelDir: join(dirs.deepfish, 'model'),
+      runtimeAvailable: hasMochiRuntime(),
     }
-    const model = layout.model ? null : { path: join(dirs.deepfish, 'model'), source: LINKS.model }
-    setupStatus = renderer || model ? { renderer, model } : null
-    setupCheckedAt = Date.now()
-    setupModelPath = modelPath
-    return setupStatus
   }
 
   if (web && connection) ctx.effect(() => registerWebDisplay({
-    web, connection, server, setPresentation,
-    setViewport({ client, width, height, scaleFactor }) {
-      if (presentation.mode !== 'embedded' || supervisor.state.display !== 'embedded' || requestedMode ||
-          client !== webOwner || !webAvailable()) return { ok: false, reason: '内嵌窗口未激活' }
-      if (![width, height, scaleFactor].every(Number.isFinite) || width < 1 || width > 4096 ||
-          height < 1 || height > 4096 || scaleFactor < 0.25 || scaleFactor > 16) {
-        return { ok: false, reason: '内嵌窗口尺寸无效' }
-      }
-      supervisor.setWindowSize({ contentSize: { width, height }, scaleFactor, surface: 'embedded' })
-      return { ok: true }
-    },
+    web, connection, server, setPresentation, importModel: modelImport,
     async quitEmbedded(client) {
       if (closed || requestedMode || presentation.mode !== 'embedded' || supervisor.state.display !== 'embedded' ||
           client !== webOwner || !webAvailable()) return { ok: false, reason: '内嵌窗口未激活' }
@@ -522,26 +460,8 @@ export function apply(ctx, rawConfig) {
    * 把 Electron 传来的交互转给运行时。
    * @param {any} input 交互事件。
    */
-  async function forwardInput(input) {
-    if (!input || typeof input !== 'object') return
-    if (runtime.isWeb) {
-      webRuntime.noteInput(input)
-      return
-    }
-    if (!backend.ready) return
-    try {
-      // 打过补丁的运行时提供 /runtime/touch；旧版本没有就退回事件通道。
-      await backend.request('/runtime/touch', { method: 'POST', body: input, timeoutMs: 4000 })
-    } catch (error) {
-      if (error?.status === 404) {
-        const name = input.action === 'drag' ? '拖动' : input.action === 'stroke' ? '摸头' : '点'
-        try {
-          await backend.sendEvent(name, input.zone ? { zone: String(input.zone) } : undefined)
-        } catch { /* 不打断 */ }
-      } else {
-        logger.debug('交互转发失败', error?.message)
-      }
-    }
+  function forwardInput(input) {
+    if (input && typeof input === 'object') webRuntime.noteInput(input)
   }
 
   /** 桌面或内嵌菜单主动退出后，保留工具和配置以供下次出场。 */
@@ -639,105 +559,9 @@ export function apply(ctx, rawConfig) {
       }
       if (closed) return
 
-      // 6) 运行时起来以后再对齐一次工具描述与运行时能力
-      await syncWithRuntime()
-      startStateWatch()
     } catch (error) {
       logger.error('初始化失败', error?.message ?? error)
       supervisor.setPhase('failed', error?.message ?? String(error))
-    }
-  }
-
-  /**
-   * 轮询运行时状态：把气泡台词和「收起/出场」同步到桌面页面。
-   *
-   * 为什么是轮询：现有运行时没有推送通道，而任务书要求「不额外消耗 token」的
-   * 事件播报——本地 250ms 一次的 GET 只有几百字节，比给 C# 加一条推送通道
-   * 风险小得多。打过补丁的 headless 运行时提供 `/runtime/state`；旧版本没有就
-   * 安静跳过（气泡靠 say 工具自己推）。
-   */
-  function startStateWatch() {
-    if (stateTimer) clearInterval(stateTimer)
-    // 内存体检：插件跑在 DSH 主进程里，堆涨上去会把整个 DSH 拖崩（2026-11-28 那次 OOM）。
-    if (!memTimer) {
-      memTimer = setInterval(() => {
-        const m = process.memoryUsage()
-        logger.info('内存', {
-          heapMB: Math.round(m.heapUsed / 1048576),
-          rssMB: Math.round(m.rss / 1048576),
-          frames: supervisor.state.hasFrames ? supervisor.state.frames : null,
-        })
-      }, 5 * 60 * 1000)
-      memTimer.unref?.()
-    }
-    if (supervisor.state.mode === 'web') {
-      // web 模式：气泡/心情/显隐都由 WebRuntime 直接 emit，不需要轮询
-      logger.info('web 模式：状态由内置 JS 运行时推送，不轮询 HTTP')
-      return
-    }
-    stateTimer = setInterval(async () => {
-      if (closed || !backend.ready) return
-      if (supervisor.state.mode !== 'full') return
-      try {
-        const state = await backend.request('/runtime/state', { timeoutMs: 2000 })
-        if (!state || typeof state !== 'object') return
-        const speech = state.speech && typeof state.speech === 'object' ? state.speech : null
-        const speechJson = speech ? JSON.stringify([speech.text, speech.at]) : ''
-        if (speech && speechJson !== lastSpeechJson && typeof speech.text === 'string' && speech.text.trim()) {
-          lastSpeechJson = speechJson
-          pushUi({ type: 'bubble', text: speech.text })
-        }
-        if (typeof state.hidden === 'boolean') pushUi({ type: 'visible', value: !state.hidden })
-      } catch (error) {
-        if (error?.status === 404) {
-          // 旧运行时没有这个接口，不必反复试
-          if (stateTimer) clearInterval(stateTimer)
-          stateTimer = null
-          logger.info('运行时没有 /runtime/state，气泡改由 say 工具直接推')
-        }
-      }
-    }, 400)
-    stateTimer.unref?.()
-  }
-
-  /** 运行时在线后：读 /tools 覆盖描述、探能力、等 api.json。 */
-  async function syncWithRuntime() {
-    if (supervisor.state.mode === 'web') {
-      // 纯 JS 模式没有 HTTP 接口：工具表就用静态表（本来就来自 Tools.cs）
-      logger.info('web 模式（不依赖 exe）已就绪', webRuntime.stats())
-      pushUi({ type: 'mode', mode: 'web' })
-      return
-    }
-    const ready = await backend.waitUntilReady({ timeoutMs: 25000 })
-    if (!ready) {
-      logger.warn('运行时接口没就绪（工具仍可调用，但会报错）', backend.stats())
-      return
-    }
-    const capabilities = await backend.capabilities()
-    logger.info('运行时能力', capabilities ?? '(无)')
-    try {
-      const live = await backend.tools()
-      const diff = diffSchemas(live, TOOL_SCHEMAS)
-      if (diff.missing.length || diff.extra.length || diff.changed.length) {
-        logger.warn('工具表与运行时不一致（用运行时描述覆盖）', diff)
-      }
-      if (!liveSchemasApplied && live.length) {
-        liveSchemasApplied = true
-        toolsHandle?.dispose()
-        toolsHandle = registerTools({
-        ensure: (name) => (PET_ON_DEMAND.has(name) ? ensureRunning() : undefined),
-          ctx,
-          schemas: mergeLiveSchemas(live, TOOL_SCHEMAS),
-          backend: runtime,
-          log: logger,
-          dataDir: dirs.data,
-          getAttachments: () => ctx.get?.('attachments') ?? null,
-          runtimeHint,
-          onToolSuccess,
-        })
-      }
-    } catch (error) {
-      logger.warn('读运行时工具表失败', error?.message)
     }
   }
 
@@ -799,7 +623,6 @@ export function apply(ctx, rawConfig) {
       } catch { /* ignore */ }
     })
     // 运行时自己推来的气泡/显隐事件（events.txt 的自动演出走这条路）
-    const offUi = supervisor.on('ui-event', (event) => pushUi(event))
     // 浏览器显示：把地址写进数据目录并在日志里喊一声，用户点开就能看到角色
     const offBrowser = supervisor.on('browser-url', ({ url, reason }) => {
       logger.info('浏览器显示地址（不需要 Electron）', url, reason ?? '')
@@ -812,7 +635,6 @@ export function apply(ctx, rawConfig) {
     return () => {
       offUserQuit?.()
       offState?.()
-      offUi?.()
       offBrowser?.()
     }
   }, 'deepfish.state-watch')
@@ -827,7 +649,6 @@ export function apply(ctx, rawConfig) {
   async function diagnose() {
     const snapshotValue = diagnostics.collect({
       supervisor,
-      backend,
       bridge,
       server,
       config: getConfig(),
@@ -841,6 +662,7 @@ export function apply(ctx, rawConfig) {
       const report = await inspectSetup({ config: getConfig(), dirs, pluginRoot: pluginPaths.root, log: logger, env: process.env })
       snapshotValue.setup = {
         ready: report.ready,
+        runtimeAvailable: report.runtimeAvailable,
         missing: report.steps.filter((step) => step.status !== 'ok' && !report.skipped.includes(step.id)).map((step) => step.id),
         skipped: report.skipped,
       }
@@ -852,7 +674,7 @@ export function apply(ctx, rawConfig) {
   // 让诊断可被外部脚本调用（tests / 排障）
   try {
     if (typeof globalThis !== 'undefined') {
-      globalThis.__deepfish = { diagnose, supervisor, backend, runtime, webRuntime, bridge, server, frameHub, dirs, log: logger }
+      globalThis.__deepfish = { diagnose, supervisor, runtime, webRuntime, bridge, server, dirs, log: logger }
     }
   } catch { /* ignore */ }
 
@@ -863,10 +685,6 @@ export function apply(ctx, rawConfig) {
     closed = true
     logger.info('插件卸载')
     if (quitTimer) clearTimeout(quitTimer)
-    if (stateTimer) clearInterval(stateTimer)
-    if (memTimer) clearInterval(memTimer)
-    stateTimer = null
-    memTimer = null
     try {
       bridge.dispose()
     } catch { /* ignore */ }

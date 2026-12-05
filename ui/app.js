@@ -1,25 +1,11 @@
-/**
- * DeepFish 桌宠页面：把 Host 推来的 L2DF 帧画到 WebGL 画布上，做像素级 Alpha
- * 命中，处理窗口拖动/缩放、摸头/悬停，并显示气泡。
- *
- * 三个要点：
- *  1. **预乘 Alpha 不能错**：渲染器输出的是预乘 BGRA。这里把字节原样上传成
- *     RGBA 纹理，在着色器里 `.bgra` 换回通道，再用 `ONE, ONE_MINUS_SRC_ALPHA`
- *     混合——这正是预乘 Alpha 的正确合成方式，不会出现黑边/白边。
- *  2. **命中测试是逐像素的**（和 WPF 的 SpriteImage.HitTestCore 一样）：直接读
- *     当前帧缓冲的 Alpha，阈值 16。不是「整窗穿透开关」。
- *  3. 页面不碰 Node，也不用控制通道 token：帧和 UI 事件都走页面票据。
- */
+/** DeepFish transparent character, input, and speech surface. */
 import { chooseBubblePlacement, clampPopupPosition } from './layout.js'
 
 (() => {
   'use strict'
 
-  const FRAME_MAGIC = 0x4644324c
-  const HEADER_BYTES = 16
   const ALPHA_THRESHOLD = 16
   const HOVER_MS = 10000
-  const STREAM_RETRY_MS = 1200
   const EVENT_POLL_MS = 110
   const EVENT_RETRY_MS = 500
 
@@ -29,7 +15,6 @@ import { chooseBubblePlacement, clampPopupPosition } from './layout.js'
   const requestedSurface = pageParams.get('surface')
   const surface = hasDesktopApi ? 'desktop' : requestedSurface === 'dsh' ? 'dsh-page' : 'browser'
   const dshProxy = surface === 'dsh-page' && location.pathname.startsWith('/deepfish/view/')
-  const framesRequested = pageParams.get('frames') === '1'
   const fixedViewport = surface === 'dsh-page' && pageParams.get('fixedViewport') === '1'
   const embeddedBelow = dshProxy && pageParams.get('layer') === 'below'
   const requestedHeadroom = pageParams.get('headroom')
@@ -50,6 +35,7 @@ import { chooseBubblePlacement, clampPopupPosition } from './layout.js'
   }
 
   const canvas = document.getElementById('stage')
+  let modelCanvas = document.getElementById('model-stage')
   const bubble = document.getElementById('bubble')
   const bubbleText = document.getElementById('bubble-text')
   const bubbleRevealed = document.createTextNode('')
@@ -63,15 +49,11 @@ import { chooseBubblePlacement, clampPopupPosition } from './layout.js'
 
   const state = {
     config: {},
-    /** 'native'（拉 L2DF 帧）或 'web'（自己画矢量角色，不依赖 exe） */
-    mode: 'native',
     /** 在普通浏览器里打开（没有 Electron、没有 petAPI） */
     browser: !hasDesktopApi,
     surface,
     desktopLayout: null,
     character: null,
-    frame: null,
-    frameAt: 0,
     firstFrameSent: false,
     smoke: false,
     interactive: false,
@@ -79,9 +61,7 @@ import { chooseBubblePlacement, clampPopupPosition } from './layout.js'
     dragging: false,
     hoverSince: 0,
     hoverSent: false,
-    streamAbort: null,
     eventSince: 0,
-    seenFrames: 0,
     bubbleQueue: [],
     bubbleTimer: null,
     bubbleFrame: 0,
@@ -97,179 +77,123 @@ import { chooseBubblePlacement, clampPopupPosition } from './layout.js'
     } catch { /* ignore */ }
   }
 
-  // —— 帧解析 ——
-  /** 流式解析 L2DF：凑够一帧回调一次。 */
-  function createFrameParser(onFrame) {
-    let chunks = []
-    let size = 0
-    let header = null
-    function reset() {
-      chunks = []
-      size = 0
-      header = null
-    }
-    function push(chunk) {
-      chunks.push(chunk)
-      size += chunk.length
-      for (;;) {
-        if (!header) {
-          if (size < HEADER_BYTES) return
-          const head = take(HEADER_BYTES)
-          const magic = new DataView(head.buffer, head.byteOffset, head.byteLength).getInt32(0, true)
-          if (magic !== FRAME_MAGIC) {
-            chunks = []
-            size = 0
-            throw new Error('帧头不对：' + magic.toString(16))
-          }
-          const view = new DataView(head.buffer, head.byteOffset, head.byteLength)
-          const width = view.getInt32(4, true)
-          const height = view.getInt32(8, true)
-          if (width <= 0 || height <= 0 || width * height > 8192 * 8192) throw new Error('帧尺寸不合理')
-          header = { width, height }
-        }
-        const need = header.width * header.height * 4
-        if (size < need) return
-        const pixels = take(need)
-        const frame = { width: header.width, height: header.height, pixels }
-        header = null
-        onFrame(frame)
-      }
-    }
-    push.reset = reset
-    return push
+  let modelLoad = null
+  let modelKey = null
+  let modelInfoRequest = 0
+  let retryAt = 0
+  let modelRenderer = null
+  const pendingActions = []
 
-    function take(count) {
-      if (count === 0) return new Uint8Array(0)
-      const first = chunks[0]
-      if (first && first.length === count) {
-        chunks.shift()
-        size -= count
-        return first
-      }
-      if (first && first.length > count) {
-        const head = first.subarray(0, count)
-        chunks[0] = first.subarray(count)
-        size -= count
-        return head
-      }
-      const out = new Uint8Array(count)
-      let filled = 0
-      while (filled < count) {
-        const chunk = chunks[0]
-        const need = count - filled
-        if (chunk.length <= need) {
-          out.set(chunk, filled)
-          filled += chunk.length
-          chunks.shift()
-        } else {
-          out.set(chunk.subarray(0, need), filled)
-          chunks[0] = chunk.subarray(need)
-          filled = count
-        }
-      }
-      size -= count
-      return out
-    }
+  function characterReady(character) {
+    state.character = character
+    const talking = (state.bubbleCurrent?.speakingUntil ?? 0) - performance.now()
+    if (talking > 0) character.setSaying(talking / 1000)
+    for (const event of pendingActions.splice(0)) handleUiEvent(event)
+    if (state.firstFrameSent) return
+    state.firstFrameSent = true
+    postToDsh('ready')
+    try { window.petAPI?.firstFrame({ width: window.innerWidth, height: window.innerHeight }) } catch { /* window is closing */ }
   }
 
-  // —— WebGL 画帧 ——
-  /** 建一个只会「把一帧贴上去」的渲染器。 */
-  function createRenderer(target) {
-    const gl = target.getContext('webgl2', {
-      alpha: true,
-      premultipliedAlpha: true,
-      antialias: false,
-      depth: false,
-      stencil: false,
-      desynchronized: true,
-      preserveDrawingBuffer: true,
-    }) || target.getContext('webgl', { alpha: true, premultipliedAlpha: true, desynchronized: true })
-    if (!gl) return null
-
-    const vertexSource = `
-      attribute vec2 aPos;
-      varying vec2 vUV;
-      void main() {
-        vUV = vec2(aPos.x * 0.5 + 0.5, 1.0 - (aPos.y * 0.5 + 0.5));
-        gl_Position = vec4(aPos, 0.0, 1.0);
-      }`
-    const fragmentSource = `
-      precision highp float;
-      uniform sampler2D uTex;
-      varying vec2 vUV;
-      void main() {
-        // 上传的是 BGRA 字节，纹理里 r=B g=G b=R a=A，这里换回真彩色
-        gl_FragColor = texture2D(uTex, vUV).bgra;
-      }`
-    const compile = (type, source) => {
-      const shader = gl.createShader(type)
-      gl.shaderSource(shader, source)
-      gl.compileShader(shader)
-      if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
-        throw new Error('着色器编译失败：' + gl.getShaderInfoLog(shader))
-      }
-      return shader
+  function configureCharacter(character) {
+    if (character.applyVisualState) {
+      character.applyVisualState({ ...state.config, wearing: state.config.outfit, hidden: !state.visible })
+      return
     }
-    let program
+    character.setShape(state.config.shape ?? 'small', state.config.scale ?? 1)
+    character.setOutfit(state.config.outfit ?? [], state.config.temporary_outfit ?? [])
+    character.setHidden(!state.visible)
+  }
+
+  function releaseModelRenderer() {
+    if (!modelRenderer) return
+    modelRenderer.dispose()
+    modelRenderer = null
+    state.character = null
+    document.body.classList.remove('model-active')
+  }
+
+  function showVectorFallback() {
+    releaseModelRenderer()
+    if (!state.character) startWebCharacter()
+  }
+
+  async function refreshLive2D() {
+    if (!modelCanvas) { showVectorFallback(); return }
+    const request = ++modelInfoRequest
+    let candidate, character, canvasForModel, deadline
     try {
-      program = gl.createProgram()
-      gl.attachShader(program, compile(gl.VERTEX_SHADER, vertexSource))
-      gl.attachShader(program, compile(gl.FRAGMENT_SHADER, fragmentSource))
-      gl.linkProgram(program)
-      if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error('着色器链接失败')
+      const response = await fetch(pageEndpoint('pet/model/info'), { signal: AbortSignal.timeout(5000) })
+      if (!response.ok) throw new Error(`Model information HTTP ${response.status}`)
+      const info = await response.json()
+      if (state.disposed || request !== modelInfoRequest) return
+      const key = JSON.stringify([info.revision, info.available, info.runtimeAvailable, info.manifest])
+      if (key === modelLoad?.key) return
+      modelLoad?.controller.abort()
+      modelLoad = null
+      if (key === modelKey) return
+      if (!info.available || !info.runtimeAvailable) {
+        modelKey = key
+        showVectorFallback()
+        return
+      }
+      if (retryAt > Date.now()) return
+      const controller = new AbortController()
+      candidate = modelLoad = { key, controller }
+      const { signal } = controller
+      deadline = setTimeout(() => controller.abort(new DOMException('Live2D startup timed out', 'TimeoutError')), 25000)
+      canvasForModel = modelCanvas.cloneNode(false)
+      canvasForModel.removeAttribute('id')
+      canvasForModel.classList.add('model-stage')
+      modelCanvas.after(canvasForModel)
+      const { createMochiCharacter } = await import('./mochi-character.js')
+      signal.throwIfAborted()
+      const path = info.manifest.split('/').map(encodeURIComponent).join('/')
+      character = await createMochiCharacter(canvasForModel, {
+        modelUrl: pageEndpoint(`pet/model/${path}`, { revision: info.revision }),
+        supplemental: { expressions: info.expressions, motions: info.motions, tracker: info.tracker },
+        textureScale: state.config.tex_scale,
+        signal,
+        onError(error) {
+          if (modelRenderer !== character) return
+          log('warn', 'Live2D 绘制失败', error?.message)
+          modelKey = null
+          retryAt = Date.now() + 15000
+          showVectorFallback()
+          showNotice('Live2D 无法绘制', '已恢复简化角色。请检查 WebGL 和模型文件。')
+        },
+      })
+      signal.throwIfAborted()
+      configureCharacter(character)
+      character.start()
+      state.character?.stop()
+      releaseModelRenderer()
+      modelCanvas.remove()
+      modelCanvas = canvasForModel
+      modelCanvas.id = 'model-stage'
+      modelRenderer = character
+      modelKey = key
+      modelLoad = null
+      retryAt = 0
+      document.body.classList.add('model-active')
+      characterReady(character)
+      hideNotice()
+      log('info', 'mochi2d-character-started', info.name)
     } catch (error) {
-      log('error', 'WebGL 初始化失败', error.message)
-      return null
-    }
-    gl.useProgram(program)
-    const buffer = gl.createBuffer()
-    gl.bindBuffer(gl.ARRAY_BUFFER, buffer)
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW)
-    const position = gl.getAttribLocation(program, 'aPos')
-    gl.enableVertexAttribArray(position)
-    gl.vertexAttribPointer(position, 2, gl.FLOAT, false, 0, 0)
-    const texture = gl.createTexture()
-    gl.bindTexture(gl.TEXTURE_2D, texture)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
-    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false)
-    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false)
-    gl.enable(gl.BLEND)
-    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA) // 预乘 Alpha 的正确合成
-    gl.clearColor(0, 0, 0, 0)
-    let size = { width: 0, height: 0 }
-
-    return {
-      resize(width, height) {
-        if (size.width === width && size.height === height) return
-        size = { width, height }
-        target.width = width
-        target.height = height
-        gl.viewport(0, 0, width, height)
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null)
-      },
-      draw(frame) {
-        this.resize(frame.width, frame.height)
-        gl.bindTexture(gl.TEXTURE_2D, texture)
-        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, frame.width, frame.height, gl.RGBA, gl.UNSIGNED_BYTE, frame.pixels)
-        gl.clear(gl.COLOR_BUFFER_BIT)
-        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
-      },
+      if (state.disposed || (candidate ? modelLoad !== candidate : request !== modelInfoRequest || state.character || modelLoad)) return
+      if (candidate) retryAt = Date.now() + 15000
+      log('warn', 'Live2D 加载失败', error?.message)
+      if (!state.character) showVectorFallback()
+      if (!modelRenderer) showNotice('Live2D 加载失败', '已恢复简化角色。请检查模型文件及 WebGL 2 支持。')
+    } finally {
+      clearTimeout(deadline)
+      if (candidate && modelLoad === candidate) modelLoad = null
+      if (canvasForModel && canvasForModel !== modelCanvas) {
+        character?.dispose()
+        canvasForModel.remove()
+      }
     }
   }
-
-  // 画布只能有一种上下文：先别建，等 boot 知道模式再建（web 走 Canvas2D，原生走 WebGL）
-  let renderer = null
-
-  /** 原生模式才建 WebGL 渲染器。 */
-  function ensureRenderer() {
-    if (renderer) return renderer
-    renderer = createRenderer(canvas)
-    return renderer
-  }
-
 
   /** 建 web 模式的内置角色（纯矢量，不需要任何外部资源）。 */
   function startWebCharacter() {
@@ -278,92 +202,14 @@ import { chooseBubblePlacement, clampPopupPosition } from './layout.js'
       return null
     }
     const character = window.DeepFishWebCharacter.createWebCharacter(canvas)
-    character.setShape(state.config.shape ?? 'small', state.config.scale ?? 1)
-    character.setOutfit(state.config.outfit ?? [], state.config.temporary_outfit ?? [])
-    character.setHidden(!state.visible)
+    configureCharacter(character)
     character.start()
-    state.character = character
+    characterReady(character)
     hideNotice()
-    // 告诉主进程「首帧到位」：烟测/托盘状态用得上
-    if (!state.firstFrameSent) {
-      state.firstFrameSent = true
-      postToDsh('ready')
-      try {
-        window.petAPI?.firstFrame({ width: window.innerWidth, height: window.innerHeight })
-      } catch { /* ignore */ }
-    }
     log('info', 'web-character-started', { width: window.innerWidth, height: window.innerHeight })
     return character
   }
 
-
-  /** 一帧到：画上去，第一次顺便通知主进程。 */
-  function onFrame(frame) {
-    if (!renderer) return
-    if (dshProxy && !fixedViewport && (canvas.width !== frame.width || canvas.height !== frame.height)) {
-      canvas.style.setProperty('--embedded-ratio', String(frame.width / frame.height))
-      layoutBubble()
-    }
-    renderer.draw(frame)
-    state.frame = frame
-    state.frameAt = Date.now()
-    state.seenFrames += 1
-    if (!state.firstFrameSent) {
-      state.firstFrameSent = true
-      hideNotice()
-      postToDsh('ready')
-      // 采几个点确认画布上真的有内容（烟测和排障都用得到）
-      let opaque = 0
-      const total = 32
-      for (let index = 0; index < total; index += 1) {
-        const pixel = Math.floor((index * 7919) % (frame.width * frame.height))
-        if (frame.pixels[pixel * 4 + 3] >= ALPHA_THRESHOLD) opaque += 1
-      }
-      log('info', 'first-frame-drawn', {
-        width: frame.width,
-        height: frame.height,
-        sampledOpaque: `${opaque}/${total}`,
-        webgl: !!renderer,
-      })
-      try {
-        window.petAPI?.firstFrame({ width: frame.width, height: frame.height })
-      } catch { /* ignore */ }
-    }
-  }
-
-  const pushFrame = createFrameParser(onFrame)
-
-  /** 连帧流（断线自己重连）。 */
-  async function streamFrames() {
-    if (!ticket && !dshProxy) {
-      showNotice('没有页面票据', '请从 DSH 重新启动桌宠（页面票据由插件在放行时生成）。')
-      return
-    }
-    while (!state.disposed) {
-      // 每条 HTTP 帧流都是独立字节流；断线时丢弃未完成的半帧，不能沿用旧解析状态。
-      pushFrame.reset?.()
-      const controller = new AbortController()
-      state.streamAbort = controller
-      try {
-        const response = await fetch(pageEndpoint('frames'), { signal: controller.signal })
-        if (!response.ok || !response.body) throw new Error(`帧流 HTTP ${response.status}`)
-        log('info', '帧流已连接')
-        const reader = response.body.getReader()
-        for (;;) {
-          const { done, value } = await reader.read()
-          if (done) break
-          if (value && value.length) pushFrame(value)
-        }
-      } catch (error) {
-        if (state.disposed) return
-        state.errors += 1
-        log('warn', '帧流断开', error?.message || String(error))
-      } finally {
-        pushFrame.reset?.()
-      }
-      await new Promise((resolve) => setTimeout(resolve, STREAM_RETRY_MS))
-    }
-  }
 
   // —— 气泡 ——
   /** 把〔动作〕去掉，只留台词。 */
@@ -398,7 +244,8 @@ import { chooseBubblePlacement, clampPopupPosition } from './layout.js'
   function showBubbleNow({ text, performanceId, revealMs = 0, holdMs, elapsed = 0 }) {
     stopBubbleTimers()
     const startsAt = performance.now() - elapsed
-    const item = { performanceId, holdMs, revision: ++bubbleRevision }
+    const talkingMs = performanceId ? Math.max(0, revealMs - elapsed) : 2600
+    const item = { performanceId, holdMs, speakingUntil: performance.now() + talkingMs, revision: ++bubbleRevision }
     state.bubbleCurrent = item
     bubbleRevealed.data = revealMs ? '' : text
     bubbleUnrevealed.textContent = revealMs ? text : ''
@@ -408,8 +255,7 @@ import { chooseBubblePlacement, clampPopupPosition } from './layout.js'
     bubble.classList.remove('hidden')
     layoutBubble()
 
-    const revealRemaining = Math.max(0, revealMs - elapsed)
-    state.character?.setSaying(performanceId ? revealRemaining / 1000 : 2.6)
+    state.character?.setSaying(talkingMs / 1000)
     if (revealMs) {
       // Host cues use code-point offsets. Reveal each whole grapheme when that offset is reached.
       let totalPoints = 0
@@ -568,7 +414,6 @@ import { chooseBubblePlacement, clampPopupPosition } from './layout.js'
       viewportHeight: window.innerHeight,
       bubbleWidth: bubble.offsetWidth,
       bubbleHeight: bubble.offsetHeight,
-      frame: state.frame,
       canvasRect: canvas.getBoundingClientRect(),
       avoidRects,
     })
@@ -614,27 +459,13 @@ import { chooseBubblePlacement, clampPopupPosition } from './layout.js'
     return !embeddedBelow && state.visible && state.bubbleCurrent && nearPoint(bubble, x, y)
   }
 
-  /** 归一化坐标 → 帧坐标 → Alpha。web 模式用角色自己的命中（Live2D 逐像素 / 矢量形状）。 */
   function alphaAt(clientX, clientY) {
     if (!state.visible) return 0
-    // 只要有帧，就按帧像素判定：帧来自 l2d-render.exe，是唯一真实的画面来源。
-    // 以前先看 state.mode，Electron 里 mode 若还是 'web'，就会去找不存在的矢量角色，
-    // 命中恒为 0 → 窗口永远不接收鼠标（拖动/点击/勾选全失效）。
-    const frame = state.frame
-    if (frame) {
-      const rect = canvas.getBoundingClientRect()
-      if (!rect.width || !rect.height) return 0
-      const x = Math.floor(((clientX - rect.left) / rect.width) * frame.width)
-      const y = Math.floor(((clientY - rect.top) / rect.height) * frame.height)
-      if (x < 0 || y < 0 || x >= frame.width || y >= frame.height) return 0
-      return frame.pixels[(y * frame.width + x) * 4 + 3]
-    }
-    if (state.mode === 'web') {
-      const rect = canvas.getBoundingClientRect()
-      const hit = state.character?.hitTest(clientX - rect.left, clientY - rect.top)
-      return hit ? 255 : 0
-    }
-    return 0
+    const rect = canvas.getBoundingClientRect()
+    const x = clientX - rect.left
+    const y = clientY - rect.top
+    if (modelRenderer) return modelRenderer.alphaAt(x, y)
+    return state.character?.hitTest(x, y) ? 255 : 0
   }
 
   /** 命中区域名（和原项目 recent_events 的 zone 对齐）。 */
@@ -827,6 +658,10 @@ import { chooseBubblePlacement, clampPopupPosition } from './layout.js'
   }
 
   window.addEventListener('pointermove', (event) => {
+    if (modelRenderer) {
+      const rect = canvas.getBoundingClientRect()
+      modelRenderer.setPointer(event.clientX - rect.left, event.clientY - rect.top)
+    }
     if (bubblePress?.down && bubblePress.pointerId === event.pointerId) {
       if (!event.buttons) bubblePress = null
       else if (movedBubblePress(event)) bubblePress.moved = true
@@ -941,9 +776,9 @@ import { chooseBubblePlacement, clampPopupPosition } from './layout.js'
   function renderDebug() {
     if (!debugEl || debugEl.classList.contains('hidden')) return
     debugEl.textContent =
-      `api=${window.petAPI ? 1 : 0} mode=${state.mode} surface=${state.surface}\n` +
+      `api=${window.petAPI ? 1 : 0} surface=${state.surface}\n` +
       `x=${debugInfo.x} y=${debugInfo.y} hit=${debugInfo.hit} int=${state.interactive ? 1 : 0}\n` +
-      `move=${debugInfo.move} down=${debugInfo.down}  w=${window.innerWidth} h=${window.innerHeight}  frame=${state.frame ? state.frame.width + 'x' + state.frame.height : '-'}`
+      `move=${debugInfo.move} down=${debugInfo.down}  w=${window.innerWidth} h=${window.innerHeight}  renderer=${modelRenderer ? 'mochi2d' : 'vector'}`
   }
   window.addEventListener('keydown', (event) => {
     if (event.key === 'F9' && debugEl) {
@@ -1155,7 +990,19 @@ import { chooseBubblePlacement, clampPopupPosition } from './layout.js'
         if (event.performanceId == null || event.performanceId === state.bubbleCurrent?.performanceId) finishBubble()
         break
       case 'action':
-        state.character?.performAction(event)
+      case 'render-commands':
+        if (!state.character || (modelLoad && event.type === 'render-commands')) {
+          pendingActions.push(event)
+          if (pendingActions.length > 64) pendingActions.shift()
+        }
+        if (event.type === 'action') {
+          state.character?.performAction(event)
+        } else {
+          for (const command of event.commands ?? []) modelRenderer?.applyCommand(command, { at: event.at })
+        }
+        break
+      case 'live2d-model-changed':
+        void refreshLive2D()
         break
       case 'temporary-outfit':
         applyConfig({ temporary_outfit: event.wearing })
@@ -1178,9 +1025,6 @@ import { chooseBubblePlacement, clampPopupPosition } from './layout.js'
       case 'config':
         applyConfig(event.config)
         break
-      case 'mode':
-        state.mode = displayMode(event.mode)
-        break
       case 'visible':
         state.visible = !!event.value
         if (!state.visible) {
@@ -1188,8 +1032,8 @@ import { chooseBubblePlacement, clampPopupPosition } from './layout.js'
           window.petAPI?.closeContextMenu?.()
           void setInteractive(false)
         }
-        if (state.character) state.character.setHidden(!state.visible)
-        else document.body.classList.toggle('standby', !state.visible)
+        document.body.classList.toggle('standby', !state.visible)
+        state.character?.setHidden(!state.visible)
         bubble.inert = !state.visible || !state.bubbleCurrent
         refreshBubbleHit()
         break
@@ -1236,20 +1080,13 @@ import { chooseBubblePlacement, clampPopupPosition } from './layout.js'
     state.config = { ...state.config, ...config }
     if (Array.isArray(outfit)) state.config.outfit = [...outfit]
     if (Array.isArray(temporary)) state.config.temporary_outfit = [...temporary]
-    state.character?.setOutfit(state.config.outfit ?? [], state.config.temporary_outfit ?? [])
-    state.character?.setShape(state.config.shape ?? 'small', state.config.scale ?? 1)
+    if (state.character) configureCharacter(state.character)
     if (!state.visible) document.body.classList.add('standby')
     syncPanelFromConfig()
     layoutBubble()
   }
 
   // —— 启动 ——
-  function displayMode(runtimeMode) {
-    // L2DF 帧来自独立渲染器，即使 Host 使用 JS 运行时也保持帧模式。
-    if (framesRequested || state.config.frames === true) return 'native'
-    return runtimeMode === 'web' ? 'web' : 'native'
-  }
-
   async function boot() {
     document.body.classList.remove('booting')
     document.body.classList.toggle('dsh-page-mode', surface === 'dsh-page')
@@ -1292,32 +1129,13 @@ import { chooseBubblePlacement, clampPopupPosition } from './layout.js'
     }
     state.smoke = info.smoke === true
     applyConfig(info.config ?? {})
-    state.mode = displayMode(state.config.web === true ? 'web' : state.config.mode)
 
     if (state.config.startHidden && !state.smoke) {
       state.visible = false
       document.body.classList.add('standby')
     }
 
-    if (state.mode === 'web') {
-      // 纯 JS 模式：自己画矢量角色（要真 Live2D 就走渲染器帧，见 frames=1）
-      startWebCharacter()
-      showNotice('', '')
-      hideNotice()
-      state.seenFrames = 1
-    } else if (!ensureRenderer()) {
-      showNotice('显卡渲染不可用', 'Electron 没能创建 WebGL 上下文：画面出不来，但她的逻辑还在跑。')
-    } else {
-      showNotice('正在等她醒过来…', '第一次启动可能需要准备运行时；详细状态见 DSH 设置页或诊断报告。')
-    }
-
-    setTimeout(() => {
-      if (state.mode === 'web') return
-      if (!state.seenFrames) {
-        showNotice('还没有画面', '渲染器或模型可能还没准备好。\n· 检查 Live2D 模型和渲染器是否就位\n· DSH 设置页里能看到运行时状态\n· 托盘 → 打开数据目录 → 看 diagnostics-*.json')
-      }
-    }, 12000)
-    if (state.mode !== 'web') streamFrames()
+    void refreshLive2D()
     pollEvents()
     window.addEventListener('resize', () => {
       repositionPanel()
@@ -1327,11 +1145,13 @@ import { chooseBubblePlacement, clampPopupPosition } from './layout.js'
   }
 
   state.disposed = false
+  const modelProbe = setInterval(() => { if (!document.hidden) void refreshLive2D() }, 4000)
   window.addEventListener('beforeunload', () => {
     state.disposed = true
-    try {
-      state.streamAbort?.abort()
-    } catch { /* ignore */ }
+    clearInterval(modelProbe)
+    modelLoad?.controller.abort()
+    state.character?.stop()
+    modelRenderer?.dispose()
   })
 
   boot()

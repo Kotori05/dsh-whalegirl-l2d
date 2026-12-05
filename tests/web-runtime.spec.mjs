@@ -1,47 +1,19 @@
-/**
- * 纯 JS 运行时（不依赖 exe）测试。
- *
- * 覆盖三块：
- *   1. 运行时选择：有 exe 用 exe，没有就自动退回 web；
- *   2. WebRuntime 的工具语义：说话、显隐、状态、穿戴、记忆、设置、事件；
- *   3. RuntimeFacade 路由：web 走内置、native 走 HTTP。
- */
+/** WebRuntime 工具语义与 RuntimeFacade 路由测试。 */
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { WebRuntime, fill, lineFor } from '../src/web-runtime.js'
 import { RuntimeFacade } from '../src/runtime-facade.js'
-import { buildRuntimeSelection, selectRuntimeMode } from '../src/runtime-supervisor.js'
 
 const silentLog = { debug() {}, info() {}, warn() {}, error() {} }
 
-/** 造一套临时目录 + 可选的“伪 exe”。 */
-function makeEnv(options = {}) {
+function makeEnv() {
   const base = mkdtempSync(join(tmpdir(), 'deepfish-web-'))
   const dirs = { data: join(base, 'data'), deepfish: join(base, 'deepfish') }
   mkdirSync(dirs.data, { recursive: true })
-  mkdirSync(join(dirs.deepfish, 'bin'), { recursive: true })
-  const paths = {
-    headless: join(dirs.deepfish, 'bin', 'DeepFish.Runtime.exe'),
-    renderer: join(dirs.deepfish, 'renderer', 'build', 'Release', 'l2d-render.exe'),
-    model: join(dirs.deepfish, 'model', '大肥鱼.model3.json'),
-    base,
-  }
-  if (options.headless) {
-    mkdirSync(join(dirs.deepfish, 'bin'), { recursive: true })
-    writeFileSync(paths.headless, 'MZ')
-  }
-  if (options.renderer) {
-    mkdirSync(join(dirs.deepfish, 'renderer', 'build', 'Release'), { recursive: true })
-    writeFileSync(paths.renderer, 'MZ')
-  }
-  if (options.model) {
-    mkdirSync(join(dirs.deepfish, 'model'), { recursive: true })
-    writeFileSync(paths.model, '{}')
-  }
-  return { base, dirs, paths }
+  return { base, dirs }
 }
 
 /** 取工具结果里的 JSON。 */
@@ -49,77 +21,6 @@ function valueOf(result) {
   const block = result.content.find((item) => item.type === 'text')
   return JSON.parse(block.text)
 }
-
-test('运行时选择：有 headless 就用 full', () => {
-  const env = makeEnv({ headless: true })
-  const selected = selectRuntimeMode({}, env.paths)
-  assert.equal(selected.mode, 'full')
-  rmSync(env.base, { recursive: true, force: true })
-})
-
-test('运行时选择：什么都没有 → web（不依赖 exe）', () => {
-  const env = makeEnv()
-  const selected = selectRuntimeMode({}, env.paths)
-  assert.equal(selected.mode, 'web')
-  assert.match(selected.reason, /不需要 exe/)
-  rmSync(env.base, { recursive: true, force: true })
-})
-
-test('运行时选择：有渲染器+模型 → web 但画面走帧（frames 必须传到 supervisor）', () => {
-  const env = makeEnv({ renderer: true, model: true })
-  try {
-    const selected = selectRuntimeMode({}, env.paths)
-    assert.equal(selected.mode, 'web', '工具仍走内置 JS 运行时')
-    assert.equal(selected.frames, true, '画面要走渲染器帧')
-    // 回归：buildRuntimeSelection 不能把 frames 丢掉
-    //（曾经丢掉 → browserUrl 少了 &frames=1 → 页面退成矢量角色）
-    const selection = buildRuntimeSelection({}, env.paths)
-    assert.equal(selection.frames, true, 'buildRuntimeSelection 必须保留 frames')
-    assert.equal(selection.renderer, env.paths.renderer)
-    assert.equal(selection.mode, 'web')
-  } finally {
-    rmSync(env.base, { recursive: true, force: true })
-  }
-})
-
-test('运行时选择：runtimeMode=web 强制 web，即使有 exe', () => {
-  const env = makeEnv({ headless: true })
-  assert.equal(selectRuntimeMode({ runtimeMode: 'web' }, env.paths).mode, 'web')
-  rmSync(env.base, { recursive: true, force: true })
-})
-
-test('运行时选择：runtimeMode=native 但没有 exe → none（明确报错，不静默降级）', () => {
-  const env = makeEnv()
-  const selected = selectRuntimeMode({ runtimeMode: 'native' }, env.paths)
-  assert.equal(selected.mode, 'none')
-  assert.match(selected.reason, /native/)
-  rmSync(env.base, { recursive: true, force: true })
-})
-
-test('运行时选择：有渲染器+模型 → web 运行时 + Live2D 帧（工具不丢）', () => {
-  const env = makeEnv({ renderer: true, model: true })
-  const selected = selectRuntimeMode({}, env.paths)
-  assert.equal(selected.mode, 'web', '工具仍走内置 JS 运行时')
-  assert.equal(selected.frames, true, '画面应该走渲染器的 L2DF 帧')
-  assert.match(selected.reason, /Live2D/)
-  rmSync(env.base, { recursive: true, force: true })
-})
-
-test('运行时选择：runtimeMode=renderer 强制「只有画面、没有工具」', () => {
-  const env = makeEnv({ renderer: true, model: true })
-  const selected = selectRuntimeMode({ runtimeMode: 'renderer' }, env.paths)
-  assert.equal(selected.mode, 'renderer')
-  assert.equal(selected.frames, true)
-  rmSync(env.base, { recursive: true, force: true })
-})
-
-test('运行时选择：有渲染器但没模型 → 退回矢量角色（不硬上）', () => {
-  const env = makeEnv({ renderer: true })
-  const selected = selectRuntimeMode({}, env.paths)
-  assert.equal(selected.mode, 'web')
-  assert.ok(!selected.frames)
-  rmSync(env.base, { recursive: true, force: true })
-})
 
 test('台词模板填充', () => {
   assert.equal(fill('一共 {total} 步，先做「{step}」', { total: '3', step: '编译' }), '一共 3 步，先做「编译」')

@@ -65,9 +65,9 @@ test('迁移把运行时和数据搬到 DSH_HOME，原文件不动', async () =>
   })
   assert.equal(result.migrated, true)
   assert.equal(result.legacy, legacy)
-  // 运行时本体
-  assert.ok(existsSync(join(dirs.deepfish, 'bin', 'FishPet.exe')))
-  assert.ok(existsSync(join(dirs.deepfish, 'renderer', 'build', 'Release', 'l2d-render.exe')))
+  // Web 版迁移资源，但旧的可执行程序留在原目录。
+  assert.equal(existsSync(join(dirs.deepfish, 'bin', 'FishPet.exe')), false)
+  assert.equal(existsSync(join(dirs.deepfish, 'renderer', 'build', 'Release', 'l2d-render.exe')), false)
   assert.ok(existsSync(join(dirs.deepfish, 'model', '鱼', '大肥鱼.model3.json')))
   assert.ok(existsSync(join(dirs.deepfish, 'prompt', '身体说明.md')))
   assert.ok(existsSync(join(dirs.deepfish, 'events.txt')))

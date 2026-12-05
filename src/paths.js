@@ -101,15 +101,16 @@ export function runtimeLayout(root, modelPath) {
   }
 }
 
+export const DEEPFISH_MODEL_FILENAME = '大肥鱼.model3.json'
+
 /**
- * 在 model/ 下递归找模型文件。
+ * 在 model/ 下递归查找大肥鱼模型。
  * @param {string} root 运行时根目录。
  * @returns {string | null} 模型路径。
  */
 export function findModel(root) {
   const folder = join(root, 'model')
   if (!existsSync(folder)) return null
-  const wanted = '大肥鱼.model3.json'
   const stack = [folder]
   while (stack.length) {
     const dir = stack.pop()
@@ -122,7 +123,7 @@ export function findModel(root) {
     for (const entry of entries) {
       const full = join(dir, entry.name)
       if (entry.isDirectory()) stack.push(full)
-      else if (entry.name === wanted) return full
+      else if (entry.name === DEEPFISH_MODEL_FILENAME) return full
     }
   }
   return null

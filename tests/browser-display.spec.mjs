@@ -144,14 +144,12 @@ test('displayMode=browser：完全不碰 Electron 也能起来', async () => {
   const { base, dirs } = tempDirs()
   const { server } = await makeServer(dirs)
   const supervisor = new RuntimeSupervisor({
-    getConfig: () => ({ displayMode: 'browser', runtimeMode: 'web', hostLeaseTimeoutMs: 60000, fps: 60, scale: 1, shape: 'small' }),
+    getConfig: () => ({ displayMode: 'browser', hostLeaseTimeoutMs: 60000, fps: 60, scale: 1, shape: 'small' }),
     dirs,
     pluginRoot: join(base, 'plugin'),
     pluginDesktopDir: join(base, 'desktop'),
     log: silentLog,
-    frameHub: new FrameHub(),
     server,
-    backend: null,
   })
   try {
     const result = await supervisor.start()
@@ -167,6 +165,47 @@ test('displayMode=browser：完全不碰 Electron 也能起来', async () => {
   }
 })
 
+test('旧配置和原生可执行文件不会改变浏览器或网页内嵌的运行时', async (t) => {
+  for (const [runtimeMode, surface, exePath] of [
+    ['native', 'browser', ['bin', 'DeepFish.Runtime.exe']],
+    ['renderer', 'embedded', ['renderer', 'build', 'Release', 'l2d-render.exe']],
+  ]) {
+    await t.test(surface, async (subtest) => {
+      const { base, dirs } = tempDirs()
+      subtest.after(() => rmSync(base, { recursive: true, force: true }))
+      const legacyExe = join(dirs.deepfish, ...exePath)
+      mkdirSync(join(dirs.deepfish, ...exePath.slice(0, -1)), { recursive: true })
+      writeFileSync(legacyExe, 'legacy executable')
+      mkdirSync(join(dirs.deepfish, 'model'), { recursive: true })
+      const model = join(dirs.deepfish, 'model', '大肥鱼.model3.json')
+      writeFileSync(model, '{}')
+      const supervisor = new RuntimeSupervisor({
+        getConfig: () => ({ displayMode: 'browser', runtimeMode, preferLive2D: true }),
+        getPresentation: () => surface === 'embedded' ? 'embedded' : 'desktop',
+        dirs,
+        pluginRoot: join(base, 'plugin'),
+        pluginDesktopDir: join(base, 'desktop'),
+        log: silentLog,
+        server: { baseUrl: 'http://127.0.0.1' },
+      })
+      try {
+        assert.equal((await supervisor.start()).display, surface)
+        assert.equal(supervisor.state.mode, 'web')
+        assert.equal(supervisor.state.hasFrames, false)
+        assert.equal(supervisor.state.electron.running, false)
+        assert.equal((await supervisor.pause()).paused, true)
+        assert.equal(supervisor.state.phase, 'stopped')
+        assert.equal((await supervisor.resume()).display, surface)
+        assert.equal(supervisor.state.paused, false)
+        assert.equal(existsSync(legacyExe), true)
+        assert.equal(existsSync(model), true)
+      } finally {
+        await supervisor.dispose()
+      }
+    })
+  }
+})
+
 test('displayMode=auto：Electron 装不上时自动退回浏览器显示', async () => {
   const { base, dirs } = tempDirs()
   const { server } = await makeServer(dirs)
@@ -174,7 +213,6 @@ test('displayMode=auto：Electron 装不上时自动退回浏览器显示', asyn
   const supervisor = new RuntimeSupervisor({
     getConfig: () => ({
       displayMode: 'auto',
-      runtimeMode: 'web',
       autoInstallElectron: false,
       electronVersion: '39.8.10',
       hostLeaseTimeoutMs: 60000,
@@ -186,9 +224,7 @@ test('displayMode=auto：Electron 装不上时自动退回浏览器显示', asyn
     pluginRoot: join(base, 'plugin'),
     pluginDesktopDir: join(base, 'desktop'),
     log: silentLog,
-    frameHub: new FrameHub(),
     server,
-    backend: null,
   })
   try {
     const result = await supervisor.start()
@@ -209,7 +245,6 @@ test('低完整性：直接走浏览器，不去下载 Electron', async () => {
   const supervisor = new RuntimeSupervisor({
     getConfig: () => ({
       displayMode: 'auto',
-      runtimeMode: 'web',
       autoInstallElectron: true,
       electronVersion: '39.8.10',
       hostLeaseTimeoutMs: 60000,
@@ -218,9 +253,7 @@ test('低完整性：直接走浏览器，不去下载 Electron', async () => {
     pluginRoot: join(base, 'plugin'),
     pluginDesktopDir: join(base, 'desktop'),
     log: silentLog,
-    frameHub: new FrameHub(),
     server,
-    backend: null,
     integrity: { level: 'low', low: true, sid: 'S-1-16-4096' },
   })
   try {
@@ -245,7 +278,6 @@ test('displayMode=electron：没有 Electron 就明确失败（不偷偷降级�
   const supervisor = new RuntimeSupervisor({
     getConfig: () => ({
       displayMode: 'electron',
-      runtimeMode: 'web',
       autoInstallElectron: false,
       electronVersion: '39.8.10',
       hostLeaseTimeoutMs: 60000,
@@ -254,9 +286,7 @@ test('displayMode=electron：没有 Electron 就明确失败（不偷偷降级�
     pluginRoot: join(base, 'plugin'),
     pluginDesktopDir: join(base, 'desktop'),
     log: silentLog,
-    frameHub: new FrameHub(),
     server,
-    backend: null,
   })
   try {
     const result = await supervisor.start()

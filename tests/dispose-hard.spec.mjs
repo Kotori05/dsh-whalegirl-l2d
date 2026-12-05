@@ -1,4 +1,4 @@
-/** dispose({hard})：禁用插件时必须把 Electron/运行时真的杀掉（验收 #5）。 */
+/** 插件热重载保留 Electron，硬停等待 Electron 正常关闭。 */
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -7,65 +7,43 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { RuntimeSupervisor } from '../src/runtime-supervisor.js'
 
-class FakeChild extends EventEmitter {
-  constructor(pid = 9100) {
-    super()
-    this.pid = pid
-    this.exitCode = null
-    this.signalCode = null
-    this.killed = false
-    this.stdout = new EventEmitter()
-    this.stderr = new EventEmitter()
-    this.stdin = { write() {}, end() {}, destroyed: false, on() {} }
-  }
-
-  kill() {
-    this.killed = true
-    this.exitCode = 0
-    queueMicrotask(() => this.emit('exit', 0, null))
-    return true
-  }
-}
-
-function make() {
+function make(t) {
   const base = mkdtempSync(join(tmpdir(), 'deepfish-dispose-'))
+  t.after(() => rmSync(base, { recursive: true, force: true }))
+  const child = Object.assign(new EventEmitter(), { exitCode: null, signalCode: null })
+  const shutdowns = []
   const supervisor = new RuntimeSupervisor({
     getConfig: () => ({ fps: 30, scale: 1, shape: 'small' }),
-    dirs: { data: base, deepfish: join(base, 'rt'), control: join(base, 'c.json'), lease: join(base, 'l.json') },
+    dirs: { data: base, lease: join(base, 'l.json') },
     pluginRoot: process.cwd(),
     pluginDesktopDir: process.cwd(),
     log: { info() {}, warn() {}, error() {}, debug() {} },
-    frameHub: { stats: () => ({}), publish() {}, subscribe: () => ({ unsubscribe() {} }) },
-    server: null,
-    backend: {},
+    server: {
+      requestShutdown(reason) {
+        shutdowns.push(reason)
+        queueMicrotask(() => {
+          child.exitCode = 0
+          child.emit('exit', 0, null)
+        })
+      },
+    },
   })
-  return { base, supervisor }
+  supervisor.electron = child
+  return { supervisor, child, shutdowns }
 }
 
-const within = (promise, ms = 12000) => Promise.race([
-  promise,
-  new Promise((resolve) => setTimeout(() => resolve('timeout'), ms)),
-])
-
-test('默认 dispose 不杀 Electron（留待热重载接管）', async () => {
-  const { base, supervisor } = make()
-  const child = new FakeChild()
-  supervisor.electron = child
-  await within(supervisor.dispose())
-  assert.equal(child.killed, false)
-  rmSync(base, { recursive: true, force: true })
+test('默认 dispose 保留 Electron，留待热重载接管', async (t) => {
+  const { supervisor, child, shutdowns } = make(t)
+  await supervisor.dispose()
+  assert.equal(supervisor.electron, child)
+  assert.equal(child.exitCode, null)
+  assert.deepEqual(shutdowns, [])
 })
 
-test('dispose({hard:true}) 会杀掉 Electron 和运行时', async () => {
-  const { base, supervisor } = make()
-  const child = new FakeChild(9200)
-  const runtime = new FakeChild(9201)
-  supervisor.electron = child
-  supervisor.runtimeProcess = runtime
-  await within(supervisor.dispose({ hard: true }))
-  assert.equal(child.killed, true, 'Electron 必须退出')
-  assert.equal(runtime.killed, true, '后台运行时必须退出')
+test('dispose({hard:true}) 请求 Electron 退出并等待完成', async (t) => {
+  const { supervisor, child, shutdowns } = make(t)
+  await supervisor.dispose({ hard: true })
+  assert.equal(shutdowns.length, 1)
+  assert.equal(child.exitCode, 0)
   assert.equal(supervisor.electron, null)
-  assert.equal(supervisor.runtimeProcess, null)
-  rmSync(base, { recursive: true, force: true })
 })

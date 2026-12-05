@@ -25,7 +25,7 @@ class FakeChild extends EventEmitter {
   }
 }
 
-function makeSupervisor({ child, runtime = false, requestShutdown } = {}) {
+function makeSupervisor({ child, requestShutdown } = {}) {
   const calls = { requestQuit: 0, requestShutdown: 0, events: [] }
   const server = {
     requestQuit() {
@@ -51,13 +51,10 @@ function makeSupervisor({ child, runtime = false, requestShutdown } = {}) {
     pluginRoot: process.cwd(),
     pluginDesktopDir: process.cwd(),
     log: { info() {}, warn() {}, error() {}, debug() {} },
-    frameHub: { stats: () => ({ frames: 0 }) },
     server,
-    backend: {},
   })
   supervisor.phase = 'running'
-  if (runtime) supervisor.runtimeProcess = child
-  else supervisor.electron = child
+  supervisor.electron = child
   return { supervisor, calls, server }
 }
 
@@ -126,18 +123,18 @@ test('Electron already quitting is awaited without sending a second shutdown eve
   assert.equal(supervisor.phase, 'stopped')
 })
 
-test('runtime termination does not request Electron quit and removes process listener', async () => {
-  const child = new FakeChild(5151)
-  const { supervisor, calls } = makeSupervisor({ child, runtime: true })
+test('a desktop shutdown timeout forces Electron to exit and releases the listener', async (t) => {
+  const child = new FakeChild(null)
+  const { supervisor, calls } = makeSupervisor({ child })
 
   const keepAlive = setTimeout(() => {}, 50)
-  await supervisor.stop({ reason: 'runtime-stop', runtimeTimeoutMs: 5 })
-  clearTimeout(keepAlive)
+  t.after(() => clearTimeout(keepAlive))
+  await supervisor.stop({ reason: 'host-stop', electronTimeoutMs: 5 })
 
   assert.equal(calls.requestQuit, 0)
-  assert.equal(calls.requestShutdown, 0)
+  assert.equal(calls.requestShutdown, 1)
   assert.deepEqual(child.killCalls, ['SIGKILL'])
   assert.equal(child.listenerCount('exit'), 0)
-  assert.equal(supervisor.runtimeProcess, null)
+  assert.equal(supervisor.electron, null)
   assert.equal(supervisor.phase, 'stopped')
 })

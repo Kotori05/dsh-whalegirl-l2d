@@ -23,6 +23,7 @@ import { createServer } from 'node:http'
 import { extname, join, normalize, resolve, sep } from 'node:path'
 import { writeJsonAtomic } from './atomic.js'
 import { encodeHeader } from './l2df.js'
+import { mimeOf } from './model-library.js'
 
 /** 请求体上限（任务书 §7.1「限制请求体大小」）。 */
 const MAX_BODY = 1024 * 1024
@@ -81,10 +82,6 @@ export class ControlServer {
     /** 模型信息与文件（页面据此加载 Live2D；没有模型就退回矢量角色） */
     this.getModelInfo = options.getModelInfo ?? (() => ({ available: false }))
     this.resolveModelFile = options.resolveModelFile ?? (() => null)
-    /** Live2D Core 等随插件分发的静态资源目录 */
-    this.vendorDir = options.vendorDir ?? join(options.uiDir ?? '.', 'vendor')
-    /** 用户自己放的 Cubism Core 等（不打包进插件） */
-    this.webSdkDir = options.webSdkDir ?? join(options.dataDir ?? '.', 'web-sdk')
     this.nonce = options.nonce
     this.token = randomBytes(32).toString('hex')
     this.uiPrefix = '/' + randomBytes(8).toString('hex')
@@ -341,7 +338,7 @@ export class ControlServer {
       return
     }
 
-    if (path === '/frames') {
+    if (path === '/frames' && this.frameHub) {
       this.#serveFrames(req, res, url)
       return
     }
@@ -379,17 +376,7 @@ export class ControlServer {
         this.#json(res, 401, { error: '票据无效或已过期' })
         return
       }
-      this.#serveModelFile(res, path.slice('/pet/model/'.length))
-      return
-    }
-    if (path.startsWith('/pet/vendor/')) {
-      const ticket = url.searchParams.get('ticket')
-      if (!this.#ticketValid(ticket)) {
-        this.stats.rejected += 1
-        this.#json(res, 401, { error: '票据无效或已过期' })
-        return
-      }
-      this.#serveVendorFile(res, path.slice('/pet/vendor/'.length))
+      this.#serveModelFile(res, path.slice('/pet/model/'.length), url.searchParams.get('revision'))
       return
     }
 
@@ -653,44 +640,18 @@ export class ControlServer {
    * @param {import('node:http').ServerResponse} res 响应。
    * @param {string} relative 相对模型目录的路径。
    */
-  #serveModelFile(res, relative) {
-    const file = this.resolveModelFile?.(relative)
+  #serveModelFile(res, relative, revision) {
+    const file = this.resolveModelFile?.(relative, revision)
     if (!file) {
       this.#json(res, 404, { error: '模型文件不存在' })
       return
     }
-    const type = MIME[extname(file).toLowerCase()] ?? 'application/octet-stream'
     res.writeHead(200, {
-      'content-type': type,
+      'content-type': mimeOf(file),
       'cache-control': 'no-store',
       'x-content-type-options': 'nosniff',
     })
-    createReadStream(file).pipe(res)
-  }
-
-  /**
-   * 随插件分发的静态资源（预留）。现在主要给「用户自己放的 Cubism Core」留位置：
-   * 先找插件 `ui/vendor/`，再找 `<data>/web-sdk/`——两条路径都不打包进插件。
-   * @param {import('node:http').ServerResponse} res 响应。
-   * @param {string} relative 相对 vendor 目录的路径。
-   */
-  #serveVendorFile(res, relative) {
-    const clean = normalize(relative).replace(/^([/\\])+/, '')
-    const roots = [resolve(this.vendorDir), resolve(this.webSdkDir)]
-    for (const root of roots) {
-      const target = resolve(join(root, clean))
-      if (!target.startsWith(root + sep)) continue
-      if (!existsSync(target) || !statSync(target).isFile()) continue
-      const type = MIME[extname(target).toLowerCase()] ?? 'application/octet-stream'
-      res.writeHead(200, {
-        'content-type': type,
-        'cache-control': 'no-store',
-        'x-content-type-options': 'nosniff',
-      })
-      createReadStream(target).pipe(res)
-      return
-    }
-    this.#json(res, 404, { error: '没有这个资源（Cubism Core 需要你自己放一份）' })
+    createReadStream(file).on('error', () => res.destroy()).pipe(res)
   }
 
   /**
